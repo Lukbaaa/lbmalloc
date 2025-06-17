@@ -3,9 +3,17 @@
 #include <string.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <limits.h>
+
+/* Forward declaration (defined later) */
+static size_t align_size(size_t size);
 
 // Canary value for error detection
 #define CANARY_VALUE 0xDEADBEEF
+
+// Pattern used to overwrite user memory after it has been freed. This helps to
+// detect use-after-free bugs when the user subsequently accesses the memory.
+#define FREED_PATTERN 0xAB
 
 // Block header structure
 typedef struct block_header {
@@ -19,6 +27,218 @@ typedef struct block_header {
 static block_header* head = NULL;
 static size_t total_allocated = 0;
 static size_t allocated_blocks = 0;
+
+/* Current allocation strategy (default: best-fit) */
+static int current_strategy = STRATEGY_BUDDY;
+
+void set_alloc_strategy(int strategy) {
+    current_strategy = strategy;
+}
+
+// Buddy System Definitions
+#define BUDDY_MIN_ORDER 5              /* 2^5 = 32  bytes minimal block */
+#define BUDDY_MAX_ORDER 20             /* 2^20 = 1 MiB total pool size */
+#define BUDDY_ORDERS (BUDDY_MAX_ORDER - BUDDY_MIN_ORDER + 1)
+
+typedef struct buddy_block_header {
+    unsigned int order;                 /* power-of-two order of the block */
+    int is_free;                        /* 1 if block is in free list */
+    uint32_t canary_start;              /* canary at start */
+    struct buddy_block_header* next;    /* next block in free list */
+} buddy_block_header;
+
+/* Base of the buddy pool */
+static char* buddy_base = NULL;
+/* Array of free lists indexed by order */
+static buddy_block_header* buddy_free_lists[BUDDY_ORDERS] = {0};
+
+/* Map order to index in free_lists */
+static inline int order_index(unsigned int order) {
+    return (int)order - BUDDY_MIN_ORDER;
+}
+
+/* Compute size of block for an order */
+static inline size_t order_size(unsigned int order) {
+    return (size_t)1 << order;
+}
+
+/* Canary helpers for buddy blocks */
+static void buddy_set_canary(buddy_block_header* block) {
+    block->canary_start = CANARY_VALUE;
+    size_t size = order_size(block->order);
+    uint32_t* end = (uint32_t*)((char*)block + size - sizeof(uint32_t));
+    *end = CANARY_VALUE;
+}
+
+static int buddy_check_canary(buddy_block_header* block) {
+    size_t size = order_size(block->order);
+    uint32_t* end = (uint32_t*)((char*)block + size - sizeof(uint32_t));
+    return (block->canary_start == CANARY_VALUE && *end == CANARY_VALUE);
+}
+
+/* Add block to free list */
+static void buddy_add_free_block(buddy_block_header* block) {
+    int idx = order_index(block->order);
+    block->is_free = 1;
+    block->next = buddy_free_lists[idx];
+    buddy_free_lists[idx] = block;
+}
+
+/* Remove a specific block from free list (linear search) */
+static void buddy_remove_free_block(buddy_block_header* block) {
+    int idx = order_index(block->order);
+    buddy_block_header* curr = buddy_free_lists[idx];
+    buddy_block_header* prev = NULL;
+    while (curr) {
+        if (curr == block) {
+            if (prev)
+                prev->next = curr->next;
+            else
+                buddy_free_lists[idx] = curr->next;
+            curr->next = NULL;
+            curr->is_free = 0;
+            return;
+        }
+        prev = curr;
+        curr = curr->next;
+    }
+}
+
+/* Initialize buddy system with a single block of 2^BUDDY_MAX_ORDER bytes */
+void buddy_allocator_init(void) {
+    /* Clear lists */
+    for (int i = 0; i < BUDDY_ORDERS; ++i)
+        buddy_free_lists[i] = NULL;
+
+    size_t pool_size = order_size(BUDDY_MAX_ORDER);
+    buddy_base = sbrk(pool_size);
+    if (buddy_base == (void*)-1) {
+        buddy_base = NULL;
+        printf("Error: Failed to initialize buddy allocator (sbrk)\n");
+        return;
+    }
+
+    /* Create initial block */
+    buddy_block_header* initial = (buddy_block_header*)buddy_base;
+    initial->order = BUDDY_MAX_ORDER;
+    initial->next = NULL;
+    buddy_set_canary(initial);
+    buddy_add_free_block(initial);
+}
+
+/* Buddy malloc */
+void* my_malloc_buddy(size_t size) {
+    if (size == 0 || !buddy_base) return NULL;
+
+    /* Account for header + end canary */
+    size_t needed = align_size(size + sizeof(buddy_block_header) + 2 * sizeof(uint32_t));
+
+    unsigned int order = BUDDY_MIN_ORDER;
+    while (order <= BUDDY_MAX_ORDER && order_size(order) < needed)
+        ++order;
+
+    if (order > BUDDY_MAX_ORDER) {
+        /* Too large for buddy system – fallback to current best-fit implementation */
+        int prev = current_strategy;
+        current_strategy = STRATEGY_BEST_FIT;
+        void* res = my_malloc(size);
+        current_strategy = prev;
+        return res;
+    }
+
+    unsigned int current_order = order;
+    int idx = order_index(current_order);
+    while (current_order <= BUDDY_MAX_ORDER && buddy_free_lists[idx] == NULL) {
+        ++current_order;
+        ++idx;
+    }
+
+    /* No free block large enough */
+    if (current_order > BUDDY_MAX_ORDER) {
+        return NULL;
+    }
+
+    /* Remove block from higher order list */
+    buddy_block_header* block = buddy_free_lists[order_index(current_order)];
+    buddy_free_lists[order_index(current_order)] = block->next;
+    block->next = NULL;
+
+    /* Split down to desired order */
+    while (current_order > order) {
+        --current_order;
+        size_t half_size = order_size(current_order);
+        char* buddy_addr = (char*)block + half_size;
+        buddy_block_header* buddy_block = (buddy_block_header*)buddy_addr;
+        buddy_block->order = current_order;
+        buddy_set_canary(buddy_block);
+        buddy_add_free_block(buddy_block);
+        block->order = current_order;
+    }
+
+    block->is_free = 0;
+    buddy_set_canary(block);
+
+    allocated_blocks++;
+    total_allocated += order_size(order);
+
+    return (void*)((char*)block + sizeof(buddy_block_header));
+}
+
+/* Buddy free */
+void my_free_buddy(void* ptr) {
+    if (!ptr || !buddy_base) return;
+
+    buddy_block_header* block = (buddy_block_header*)((char*)ptr - sizeof(buddy_block_header));
+
+    /* Double free */
+    if (block->is_free) {
+        printf("Error: Double free detected (buddy) at %p\n", ptr);
+        return;
+    }
+
+    /* Canary corruption */
+    if (!buddy_check_canary(block)) {
+        printf("Error: Canary values corrupted (buddy)\n");
+        return;
+    }
+
+    /* Overwrite user area */
+    size_t user_size = order_size(block->order) - sizeof(buddy_block_header) - 2 * sizeof(uint32_t);
+    memset(ptr, FREED_PATTERN, user_size);
+
+    allocated_blocks--;
+    total_allocated -= order_size(block->order);
+
+    /* Merge with buddies while possible */
+    unsigned int order = block->order;
+    char* block_addr = (char*)block;
+
+    while (order < BUDDY_MAX_ORDER) {
+        size_t size = order_size(order);
+        size_t offset = (size_t)(block_addr - buddy_base);
+        size_t buddy_offset = offset ^ size;
+        char* buddy_addr = buddy_base + buddy_offset;
+        buddy_block_header* buddy_block = (buddy_block_header*)buddy_addr;
+
+        if (!buddy_block->is_free || buddy_block->order != order) {
+            break; /* Buddy not free or different size */
+        }
+
+        /* Remove buddy from free list */
+        buddy_remove_free_block(buddy_block);
+
+        /* Determine new block address (lower one) */
+        if (buddy_addr < block_addr) block_addr = buddy_addr;
+
+        order++;
+    }
+
+    /* Create/Update merged block header */
+    buddy_block_header* merged = (buddy_block_header*)block_addr;
+    merged->order = order;
+    buddy_set_canary(merged);
+    buddy_add_free_block(merged);
+}
 
 // Helper function to align size to 8 bytes
 static size_t align_size(size_t size) {
@@ -42,9 +262,20 @@ void allocator_init(void) {
     head = NULL;
     total_allocated = 0;
     allocated_blocks = 0;
+
+    buddy_allocator_init();
 }
 
 void* my_malloc(size_t size) {
+    /* Dispatch to selected strategy first */
+    if (current_strategy == STRATEGY_FIRST_FIT) {
+        return my_malloc_first_fit(size);
+    } else if (current_strategy == STRATEGY_BUDDY) {
+        return my_malloc_buddy(size);
+    }
+
+    /* --- Best-Fit (default) implementation follows --- */
+
     if (size == 0) return NULL;
 
     // Calculate total size needed (including header and canary)
@@ -56,6 +287,11 @@ void* my_malloc(size_t size) {
     size_t min_diff = SIZE_MAX;
 
     while (current) {
+        // Detect corruption in previously freed blocks (use-after-free).
+        if (current->is_free && !check_canary(current)) {
+            printf("Error: Memory corruption detected in a free block (possible use-after-free)\n");
+        }
+
         if (current->is_free && current->size >= total_size) {
             size_t diff = current->size - total_size;
             if (diff < min_diff) {
@@ -102,11 +338,81 @@ void* my_malloc(size_t size) {
     return (void*)((char*)new_block + sizeof(block_header));
 }
 
+// Allocate memory using first-fit strategy
+void* my_malloc_first_fit(size_t size) {
+    if (size == 0) return NULL;
+
+    // Calculate total size needed (including header and canary)
+    size_t total_size = align_size(size + sizeof(block_header) + 2 * sizeof(uint32_t));
+
+    block_header* current = head;
+    block_header* first_fit = NULL;
+
+    while (current) {
+        // Detect corruption in previously freed blocks (use-after-free).
+        if (current->is_free && !check_canary(current)) {
+            printf("Error: Memory corruption detected in a free block (possible use-after-free)\n");
+        }
+
+        if (current->is_free && current->size >= total_size) {
+            first_fit = current;
+            break; // first adequate block found
+        }
+        current = current->next;
+    }
+
+    if (first_fit) {
+        // If the remaining space is large enough, split the block
+        if (first_fit->size >= total_size + sizeof(block_header) + 2 * sizeof(uint32_t)) {
+            block_header* new_block = (block_header*)((char*)first_fit + total_size);
+            new_block->size = first_fit->size - total_size;
+            new_block->is_free = 1;
+            new_block->next = first_fit->next;
+            first_fit->next = new_block;
+            first_fit->size = total_size;
+        }
+
+        first_fit->is_free = 0;
+        set_canary(first_fit);
+        allocated_blocks++;
+        total_allocated += first_fit->size;
+
+        return (void*)((char*)first_fit + sizeof(block_header));
+    }
+
+    // No suitable block found – request more memory
+    block_header* new_block = sbrk(total_size);
+    if (new_block == (void*)-1) return NULL;
+
+    new_block->size = total_size;
+    new_block->is_free = 0;
+    new_block->next = head;
+    head = new_block;
+    set_canary(new_block);
+
+    allocated_blocks++;
+    total_allocated += total_size;
+
+    return (void*)((char*)new_block + sizeof(block_header));
+}
+
 void my_free(void* ptr) {
     if (!ptr) return;
 
+    /* Buddy free uses its own routine */
+    if (current_strategy == STRATEGY_BUDDY) {
+        my_free_buddy(ptr);
+        return;
+    }
+
     block_header* block = (block_header*)((char*)ptr - sizeof(block_header));
     
+    // Detect double free (block already marked as free)
+    if (block->is_free) {
+        printf("Error: Double free detected at %p\n", ptr);
+        return;
+    }
+
     // Check if canary values are intact
     if (!check_canary(block)) {
         // Handle error - canary values corrupted
@@ -115,6 +421,13 @@ void my_free(void* ptr) {
     }
 
     block->is_free = 1;
+
+    // Overwrite user area with a known pattern to help catch use-after-free.
+    size_t user_size = block->size - sizeof(block_header) - 2 * sizeof(uint32_t);
+    if (user_size > 0) {
+        memset((char*)block + sizeof(block_header), FREED_PATTERN, user_size);
+    }
+
     allocated_blocks--;
     total_allocated -= block->size;
 

@@ -1,5 +1,5 @@
 CC = gcc
-CFLAGS = -Wall -Wextra -g
+CFLAGS = -Wall -Wextra -g -Wno-deprecated-declarations
 AR = ar
 ARFLAGS = rcs
 
