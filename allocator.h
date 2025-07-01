@@ -14,14 +14,16 @@ void set_alloc_strategy(int strategy);
 // Initialize the allocator
 void allocator_init(void);
 
-// Allocate memory of size bytes
-void* my_malloc(size_t size);
+// Internal debug-enabled allocation routines (do not call direkt).
+void* my_malloc_impl(size_t size, const char* file, int line);
+void  my_free_impl(void* ptr, const char* file, int line);
+
+// Benutzer-API: Makros fügen automatisch Dateiname & Zeile ein
+#define my_malloc(size) my_malloc_impl((size), __FILE__, __LINE__)
+#define my_free(ptr)    my_free_impl((ptr), __FILE__, __LINE__)
 
 // Allocate memory using first-fit algorithm
 void* my_malloc_first_fit(size_t size);
-
-// Free previously allocated memory
-void my_free(void* ptr);
 
 // Get the total size of allocated memory
 size_t get_total_allocated(void);
@@ -36,7 +38,7 @@ void buddy_allocator_init(void);
 void* my_malloc_buddy(size_t size);
 
 // Free memory previously allocated with buddy system
-void my_free_buddy(void* ptr);
+void my_free_buddy_debug(void* ptr, const char* file, int line);
 
 // Add function to report leaks at program exit
 void allocator_report_leaks(void);

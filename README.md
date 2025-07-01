@@ -14,6 +14,7 @@ Ein eigener `malloc`/`free`-Ersatz, der mehrere Allokationsstrategien beherrscht
 5. Build- & Laufanleitung  
 6. Zukünftige Arbeiten  
 7. Umstieg von sbrk() auf mmap / VirtualAlloc()
+8. Testabdeckung & offene Szenarien
 
 ---
 
@@ -136,3 +137,32 @@ Beim Linken einfach `-L<pfad> -lallocator` angeben oder die Bibliothek statisch 
 * Grundlage für zukünftige Features wie Dynamisches Freigeben großer, ungenutzter Arenen.
 
 © 2024  – Lehrprojekt zur Demonstration von Speicherverwaltung und Fehlersuche in C.
+
+---
+
+## 8. Testabdeckung & offene Szenarien
+Derzeit prüft das Beispielprogramm nur einen kleinen Teil des Funktionsumfangs. Folgende Bereiche sollten künftig über Unit-Tests oder Fuzzing abgedeckt werden:
+
+1. **Allokationsstrategien & Umschalten**
+   * Aktivierung von *First-Fit* und *Best-Fit*, inklusive Laufzeit-Umschalten.
+   * Fallback-Pfad, wenn Anforderung > Buddy-Pool.
+2. **Buddy-Interna**
+   * Splitten großer Blöcke, korrektes Setzen der Canaries.
+   * Rekursives Zusammenfügen nach `free`.
+3. **Fehlerfälle**
+   * Freigabe eines komplett ungültigen Zeigers.
+   * Use-after-free (Schreiben nach `free`).
+   * Canary-Korruption am Block-Anfang.
+4. **Statistiken & Leak-Erkennung**
+   * Genauigkeit von `get_total_allocated` / `get_allocated_blocks` bei komplexen Sequenzen.
+   * Test, dass `allocator_report_leaks` keine Leaks meldet, wenn alles freigegeben wurde.
+5. **Randfälle**
+   * `my_malloc(0)` – sollte `NULL` liefern.
+   * Extrem große / extrem kleine Anfragen, Alignment prüfen.
+   * Mehrfache Aufrufe von `allocator_init`.
+6. **Plattform-Wrapper**
+   * Fehlerpfade von `os_alloc` / `os_free` (z. B. `SIZE_MAX`).
+7. **Nebenläufigkeit (später)**
+   * Parallelitätstests nach Einführung von Locks.
+
+Diese Liste dient als Leitfaden für die nächste Ausbaustufe der Test-Suite.

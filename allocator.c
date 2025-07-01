@@ -192,7 +192,7 @@ void* my_malloc_buddy(size_t size) {
         /* Too large for buddy system – fallback to current best-fit implementation */
         int prev = current_strategy;
         current_strategy = STRATEGY_BEST_FIT;
-        void* res = my_malloc(size);
+        void* res = my_malloc_impl(size, __FILE__, __LINE__);
         current_strategy = prev;
         return res;
     }
@@ -235,21 +235,21 @@ void* my_malloc_buddy(size_t size) {
     return (void*)((char*)block + sizeof(buddy_block_header));
 }
 
-/* Buddy free */
-void my_free_buddy(void* ptr) {
+/* Buddy free (debug version) */
+void my_free_buddy_debug(void* ptr, const char* file, int line) {
     if (!ptr || !buddy_base) return;
 
     buddy_block_header* block = (buddy_block_header*)((char*)ptr - sizeof(buddy_block_header));
 
     /* Double free */
     if (block->is_free) {
-        printf("Error: Double free detected (buddy) at %p\n", ptr);
+        printf("Error: Double free detected (buddy) at %p (%s:%d)\n", ptr, file, line);
         return;
     }
 
     /* Canary corruption */
     if (!buddy_check_canary(block)) {
-        printf("Error: Canary values corrupted (buddy)\n");
+        printf("Error: Canary values corrupted (buddy) (%s:%d)\n", file, line);
         return;
     }
 
@@ -320,7 +320,7 @@ void allocator_init(void) {
     atexit(allocator_report_leaks_internal);
 }
 
-void* my_malloc(size_t size) {
+void* my_malloc_impl(size_t size, const char* file, int line) {
     /* Dispatch to selected strategy first */
     if (current_strategy == STRATEGY_FIRST_FIT) {
         return my_malloc_first_fit(size);
@@ -343,7 +343,7 @@ void* my_malloc(size_t size) {
     while (current) {
         // Detect corruption in previously freed blocks (use-after-free).
         if (current->is_free && !check_canary(current)) {
-            printf("Error: Memory corruption detected in a free block (possible use-after-free)\n");
+            printf("Error: Memory corruption detected in a free block (possible use-after-free) at %s:%d\n", file, line);
         }
 
         if (current->is_free && current->size >= total_size) {
@@ -405,7 +405,7 @@ void* my_malloc_first_fit(size_t size) {
     while (current) {
         // Detect corruption in previously freed blocks (use-after-free).
         if (current->is_free && !check_canary(current)) {
-            printf("Error: Memory corruption detected in a free block (possible use-after-free)\n");
+            printf("Error: Memory corruption detected in a free block (possible use-after-free) at %s:%d\n", __FILE__, __LINE__);
         }
 
         if (current->is_free && current->size >= total_size) {
@@ -450,12 +450,12 @@ void* my_malloc_first_fit(size_t size) {
     return (void*)((char*)new_block + sizeof(block_header));
 }
 
-void my_free(void* ptr) {
+void my_free_impl(void* ptr, const char* file, int line) {
     if (!ptr) return;
 
     /* If pointer lies within buddy arena, use buddy-free regardless of current strategy */
     if (buddy_base && ptr >= (void*)buddy_base && ptr < (void*)(buddy_base + buddy_pool_size)) {
-        my_free_buddy(ptr);
+        my_free_buddy_debug(ptr, file, line);
         return;
     }
 
@@ -473,19 +473,19 @@ void my_free(void* ptr) {
         finder = finder->next;
     }
     if (!found) {
-        printf("Error: Invalid pointer passed to free (%p)\n", ptr);
+        printf("Error: Invalid pointer passed to free (%p) at %s:%d\n", ptr, file, line);
         return;
     }
 
     // Detect double free
     if (block->is_free) {
-        printf("Error: Double free detected at %p\n", ptr);
+        printf("Error: Double free detected at %p (%s:%d)\n", ptr, file, line);
         return;
     }
 
     // Check canary
     if (!check_canary(block)) {
-        printf("Error: Canary values corrupted\n");
+        printf("Error: Canary values corrupted (%s:%d)\n", file, line);
         return;
     }
 

@@ -44,14 +44,26 @@ void test_error_detection(void) {
     assert(ptr != NULL);
     
     printf("Intentionally causing buffer overflow...\n");
-    strcpy(ptr, "This string is too long for the allocated memory!");
+    strcpy(ptr, "XXXXXXXXXXXXXXXXXXXXXXXX");   // 25 Bytes
     
     printf("Attempting to free corrupted memory...\n");
     my_free(ptr);
     printf("Error detection test completed\n\n");
 
     // double free
+    char* ptr2 = my_malloc(20);
+    printf("Allocated 20 bytes at %p\n", ptr2);
+    my_free(ptr2);
+
     // different allocations before double free
+    // char* ptr3 = my_malloc(20);
+    // char* ptr4 = my_malloc(20);
+    // my_free(ptr3);
+    // my_free(ptr4);
+
+    printf("Testing double free...\n");
+    my_free(ptr2);
+    printf("Testing double free completed\n\n");
 }
 
 // Test function to demonstrate memory statistics
