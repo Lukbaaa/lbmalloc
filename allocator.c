@@ -539,4 +539,93 @@ static void allocator_report_leaks_internal(void) {
 /* Public wrapper so user code can call explicitly if desired */
 void allocator_report_leaks(void) {
     allocator_report_leaks_internal();
+}
+
+/* -------------------- realloc implementation -------------------- */
+void* my_realloc_impl(void* ptr, size_t size, const char* file, int line) {
+    /* Equivalent semantics to C realloc */
+    if (ptr == NULL) {
+        return my_malloc_impl(size, file, line);
+    }
+    if (size == 0) {
+        my_free_impl(ptr, file, line);
+        return NULL;
+    }
+
+    /* Determine if ptr lies in buddy arena */
+    int in_buddy = (buddy_base && ptr >= (void*)buddy_base && ptr < (void*)(buddy_base + buddy_pool_size));
+
+    if (in_buddy) {
+        /* Buddy allocator */
+        buddy_block_header* block = (buddy_block_header*)((char*)ptr - sizeof(buddy_block_header));
+        size_t old_capacity = order_size(block->order) - sizeof(buddy_block_header) - 2 * sizeof(uint32_t);
+        if (size <= old_capacity) {
+            /* Fits; no change */
+            return ptr;
+        }
+        /* Need larger block – allocate new, copy, free old */
+        void* new_ptr = my_malloc_impl(size, file, line);
+        if (!new_ptr) {
+            return NULL; /* allocation failed */
+        }
+        memcpy(new_ptr, ptr, old_capacity);
+        my_free_impl(ptr, file, line);
+        return new_ptr;
+    }
+
+    /* List allocator */
+    block_header* block = (block_header*)((char*)ptr - sizeof(block_header));
+    size_t old_capacity = block->size - sizeof(block_header) - 2 * sizeof(uint32_t);
+
+    if (size <= old_capacity) {
+        /* Potentially shrink */
+        size_t total_new_size = align_size(size + sizeof(block_header) + 2 * sizeof(uint32_t));
+        /* Only split if remaining space big enough for a new block */
+        if (block->size - total_new_size >= sizeof(block_header) + 2 * sizeof(uint32_t) + 8) {
+            block_header* new_block = (block_header*)((char*)block + total_new_size);
+            new_block->size = block->size - total_new_size;
+            new_block->is_free = 1;
+            new_block->next = block->next;
+            block->next = new_block;
+            block->size = total_new_size;
+            set_canary(new_block);
+        }
+        /* No stats change because we consider allocated size constant for user; keeping same block */
+        return ptr;
+    }
+
+    /* Need to grow */
+    /* Check if next block is free and has enough space to expand */
+    if (block->next && block->next->is_free) {
+        size_t combined = block->size + block->next->size;
+        size_t total_needed = align_size(size + sizeof(block_header) + 2 * sizeof(uint32_t));
+        if (combined >= total_needed) {
+            /* Merge blocks */
+            block_header* next = block->next;
+            block->size = combined;
+            block->next = next->next;
+            /* If space still more than needed, split */
+            if (combined - total_needed >= sizeof(block_header) + 2 * sizeof(uint32_t) + 8) {
+                block_header* split_block = (block_header*)((char*)block + total_needed);
+                split_block->size = combined - total_needed;
+                split_block->is_free = 1;
+                split_block->next = block->next;
+                block->next = split_block;
+                block->size = total_needed;
+                set_canary(split_block);
+            }
+            set_canary(block);
+            total_allocated += (block->size - old_capacity - sizeof(block_header) - 2 * sizeof(uint32_t));
+            return ptr;
+        }
+    }
+
+    /* Fallback: allocate new memory */
+    void* new_ptr = my_malloc_impl(size, file, line);
+    if (!new_ptr) {
+        return NULL;
+    }
+    memcpy(new_ptr, ptr, old_capacity);
+    my_free_impl(ptr, file, line);
+    return new_ptr;
 } 
