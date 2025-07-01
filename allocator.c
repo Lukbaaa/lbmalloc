@@ -4,6 +4,15 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <limits.h>
+#include <stdlib.h>
+
+// Add platform-specific includes right after current includes
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h> // for sysconf
+#endif
 
 /* Forward declaration (defined later) */
 static size_t align_size(size_t size);
@@ -30,6 +39,11 @@ static size_t allocated_blocks = 0;
 
 /* Current allocation strategy (default: best-fit) */
 static int current_strategy = STRATEGY_BUDDY;
+
+static size_t buddy_pool_size = 0; // size of the buddy arena
+
+// Forward declaration for leak report so we can register with atexit
+static void allocator_report_leaks_internal(void);
 
 void set_alloc_strategy(int strategy) {
     current_strategy = strategy;
@@ -104,6 +118,43 @@ static void buddy_remove_free_block(buddy_block_header* block) {
     }
 }
 
+// Platform abstraction for page-based allocation
+static inline size_t get_page_size(void) {
+#ifdef _WIN32
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    return (size_t)si.dwPageSize;
+#else
+    long ps = sysconf(_SC_PAGESIZE);
+    return (size_t)(ps > 0 ? ps : 4096);
+#endif
+}
+
+static void* os_alloc(size_t size) {
+    /* Round size to whole pages for efficiency */
+    size_t page = get_page_size();
+    size_t aligned = (size + page - 1) & ~(page - 1);
+#ifdef _WIN32
+    return VirtualAlloc(NULL, aligned, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+#else
+    void* p = mmap(NULL, aligned, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return (p == MAP_FAILED) ? NULL : p;
+#endif
+}
+
+static void os_free(void* ptr, size_t size) {
+    if (!ptr) return;
+#ifdef _WIN32
+    (void)size; /* size not required */
+    VirtualFree(ptr, 0, MEM_RELEASE);
+#else
+    size_t page = get_page_size();
+    size_t aligned = (size + page - 1) & ~(page - 1);
+    munmap(ptr, aligned);
+#endif
+}
+
 /* Initialize buddy system with a single block of 2^BUDDY_MAX_ORDER bytes */
 void buddy_allocator_init(void) {
     /* Clear lists */
@@ -111,10 +162,10 @@ void buddy_allocator_init(void) {
         buddy_free_lists[i] = NULL;
 
     size_t pool_size = order_size(BUDDY_MAX_ORDER);
-    buddy_base = sbrk(pool_size);
-    if (buddy_base == (void*)-1) {
-        buddy_base = NULL;
-        printf("Error: Failed to initialize buddy allocator (sbrk)\n");
+    buddy_pool_size = pool_size;
+    buddy_base = os_alloc(pool_size);
+    if (buddy_base == NULL) {
+        printf("Error: Failed to initialize buddy allocator (memory request)\n");
         return;
     }
 
@@ -264,6 +315,9 @@ void allocator_init(void) {
     allocated_blocks = 0;
 
     buddy_allocator_init();
+
+    /* Register leak reporter once */
+    atexit(allocator_report_leaks_internal);
 }
 
 void* my_malloc(size_t size) {
@@ -323,8 +377,8 @@ void* my_malloc(size_t size) {
     }
 
     // If no suitable block found, request more memory from the system
-    block_header* new_block = sbrk(total_size);
-    if (new_block == (void*)-1) return NULL;
+    block_header* new_block = os_alloc(total_size);
+    if (!new_block) return NULL;
 
     new_block->size = total_size;
     new_block->is_free = 0;
@@ -381,8 +435,8 @@ void* my_malloc_first_fit(size_t size) {
     }
 
     // No suitable block found – request more memory
-    block_header* new_block = sbrk(total_size);
-    if (new_block == (void*)-1) return NULL;
+    block_header* new_block = os_alloc(total_size);
+    if (!new_block) return NULL;
 
     new_block->size = total_size;
     new_block->is_free = 0;
@@ -399,23 +453,38 @@ void* my_malloc_first_fit(size_t size) {
 void my_free(void* ptr) {
     if (!ptr) return;
 
-    /* Buddy free uses its own routine */
-    if (current_strategy == STRATEGY_BUDDY) {
+    /* If pointer lies within buddy arena, use buddy-free regardless of current strategy */
+    if (buddy_base && ptr >= (void*)buddy_base && ptr < (void*)(buddy_base + buddy_pool_size)) {
         my_free_buddy(ptr);
         return;
     }
 
+    /* Now we handle list-based blocks (best/first fit) */
     block_header* block = (block_header*)((char*)ptr - sizeof(block_header));
-    
-    // Detect double free (block already marked as free)
+
+    /* Verify that this block actually belongs to our list */
+    block_header* finder = head;
+    int found = 0;
+    while (finder) {
+        if (finder == block) {
+            found = 1;
+            break;
+        }
+        finder = finder->next;
+    }
+    if (!found) {
+        printf("Error: Invalid pointer passed to free (%p)\n", ptr);
+        return;
+    }
+
+    // Detect double free
     if (block->is_free) {
         printf("Error: Double free detected at %p\n", ptr);
         return;
     }
 
-    // Check if canary values are intact
+    // Check canary
     if (!check_canary(block)) {
-        // Handle error - canary values corrupted
         printf("Error: Canary values corrupted\n");
         return;
     }
@@ -449,4 +518,25 @@ size_t get_total_allocated(void) {
 
 size_t get_allocated_blocks(void) {
     return allocated_blocks;
+}
+
+/* Leak reporter implementation */
+static void allocator_report_leaks_internal(void) {
+    if (allocated_blocks == 0) return;
+
+    printf("\n[Allocator] Detected %zu memory leak(s), total %zu bytes still allocated.\n", allocated_blocks, total_allocated);
+
+    /* Optionally list remaining blocks for list-based allocator */
+    block_header* current = head;
+    while (current) {
+        if (!current->is_free) {
+            printf("  Leak at %p : %zu bytes\n", (char*)current + sizeof(block_header), current->size - sizeof(block_header) - 2 * sizeof(uint32_t));
+        }
+        current = current->next;
+    }
+}
+
+/* Public wrapper so user code can call explicitly if desired */
+void allocator_report_leaks(void) {
+    allocator_report_leaks_internal();
 } 

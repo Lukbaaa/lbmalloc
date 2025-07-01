@@ -1,62 +1,138 @@
-# Error-Detecting Memory Allocator
+# Fehlererkennender Speicher-Allocator (C)
 
-A custom memory allocator implementation in C that includes error detection using canary values. This allocator implements the best-fit algorithm and uses `sbrk` for memory expansion.
+Ein eigener `malloc`/`free`-Ersatz, der mehrere Allokationsstrategien beherrscht und typische Speicherfehler schon zur Laufzeit meldet.
 
-## Features
+---
 
-- Best-fit allocation algorithm
-- Error detection using canary values
-- Memory block coalescing
-- Memory alignment
-- Simple API similar to standard malloc/free
+## Inhaltsverzeichnis
+1. Motivation & Überblick  
+2. Funktionsprinzip  
+&nbsp;&nbsp;2.1 Datenstrukturen  
+&nbsp;&nbsp;2.2 Allokationsstrategien  
+3. Fehlererkennung  
+4. Aktueller Umsetzungsstand  
+5. Build- & Laufanleitung  
+6. Zukünftige Arbeiten  
+7. Umstieg von sbrk() auf mmap / VirtualAlloc()
 
-## Building the Library
+---
 
-To build the library, simply run:
+## 1. Motivation & Überblick
 
-```bash
-make
+C bietet mit `malloc` und `free` zwar flexible Speicherverwaltung, aber keinerlei eingebaute
+Schutzmechanismen gegen Buffer-Überläufe, Double-Free oder ähnliche Fehler. Dieser
+Allocator verfolgt zwei Ziele:
+
+1. **Fehler sichtbar machen** – durch Canary-Werte, Musterüberschreibung und Konsistenzprüfungen.  
+2. **Verschiedene Strategien vergleichen** – Best-Fit, First-Fit und ein Buddy-System können zur Laufzeit umgeschaltet werden.
+
+Der gesamte Code ist selbstständig, benötigt außer der Standard-C-Bibliothek keine Abhängigkeiten und lässt sich als statische Bibliothek einbinden.
+
+---
+
+## 2. Funktionsprinzip
+
+### 2.1 Datenstrukturen
+| Strategie | Verwaltungs-Header | Besonderheiten |
+|-----------|-------------------|----------------|
+| Listen-Allocator (Best/First-Fit) | `struct block_header` enthält Größe, Free-Flag, Canary, Next-Zeiger | Speicher von `sbrk`, Splitting & Coalescing in einer einfach verketteten Liste |
+| Buddy-System | `struct buddy_block_header` mit Order (2^n-Größe), Free-Flag, Canary, Next-Zeiger | Fester Pool (1 MiB), geteilte Freilisten für jede Order |
+
+Alle Blöcke besitzen **Canary-Werte** (0xDEADBEEF) am Anfang sowie kurz vor Ende des Blocks.
+
+### 2.2 Allokationsstrategien
+1. **Best-Fit** (Standard bei Listen) – sucht den kleinsten ausreichenden freien Block.  
+2. **First-Fit** – nimmt den ersten passenden Block.  
+3. **Buddy** – rundet Anfragen auf eine 2er-Potenz, splittet & mergen von Blöcken per Buddy-Adresse.
+
+Die Strategie lässt sich zur Laufzeit ändern:
+```c
+set_alloc_strategy(STRATEGY_BUDDY);   // oder _BEST_FIT / _FIRST_FIT
 ```
 
-This will create `liballocator.a`, a static library that you can link with your programs.
+---
 
-## Usage
+## 3. Fehlererkennung
+| Erkanntes Problem | Nachweis & Meldung |
+|-------------------|--------------------|
+| Buffer Over- / Underrun | Canary-Vergleich bei `free` → `Error: Canary values corrupted` |
+| Double-Free | Free-Flag bereits gesetzt → `Error: Double free detected` |
+| Use-after-Free | Benutzerbereich wird nach `free` mit 0xAB überschrieben; jede spätere Canary-Prüfung meldet Korruption |
+| Ungültiger Zeiger | Adresse gehört zu keinem verwalteten Block → `Error: Invalid pointer passed to free` |
+| Mismatched Strategy | Block wird anhand Adresse richtiger Strategie zugeordnet (Listen vs. Buddy) |
+| Speicherleck | Bei Programmende meldet `atexit`-Handler verbleibende Blöcke → `[Allocator] Detected … memory leak(s)` |
 
-Include the header file in your program:
+---
 
+## 4. Aktueller Umsetzungsstand
+✅ Allokationsstrategien Best-Fit, First-Fit, Buddy (fester 1 MiB-Pool; 32 B Minimalgröße)  
+✅ Block-Splitting & Coalescing (Listen) / rekursives Zusammenlegen (Buddy)  
+✅ Fehlererkennung laut Tabelle oben  
+✅ Statistikfunktionen `get_total_allocated`, `get_allocated_blocks`  
+✅ Leak-Reporter per `atexit` & manuell aufrufbar (`allocator_report_leaks`)  
+✅ Beispiel- und Testprogramm `test_allocator.c`  
+
+---
+
+## 5. Build- & Laufanleitung
+```bash
+# kompilieren
+make        # erzeugt liballocator.a und test_allocator
+
+# Tests ausführen
+./test_allocator
+```
+
+Einbinden in eigene Programme:
 ```c
 #include "allocator.h"
+
+int main() {
+    allocator_init();              // einmalig initialisieren
+    void *p = my_malloc(128);      // Speicher anfordern
+    /* … */
+    my_free(p);                    // Speicher freigeben
+    return 0;                      // Leak-Report erfolgt automatisch
+}
 ```
+Beim Linken einfach `-L<pfad> -lallocator` angeben oder die Bibliothek statisch einbinden.
 
-Initialize the allocator before use:
+---
 
-```c
-allocator_init();
-```
+## 6. Zukünftige Arbeiten
+* **Thread-Safety** – Schutz via Mutex oder Lock-Free-Strukturen.  
+* **Konfigurierbare Buddy-Pool-Größe** oder `mmap`-basierte Reservierung.  
+* **Re-allocation (`my_realloc`)** und `calloc`-Pendant.  
+* **Erweiterte Diagnostik** – Fragmentierungsmetriken, grafische Ausgabe der Free-Listen.  
+* **Valgrind-ähnlicher Report** – Stacktrace für jede Allocation (erfordert Plattform-abhängigen Backtrace-Support).  
+* **Portierung** – Embedded-Systeme ohne `sbrk`, Windows-Unterstützung.
 
-Use the allocator functions:
+---
 
-```c
-void* ptr = my_malloc(size);  // Allocate memory
-my_free(ptr);                 // Free memory
-```
+## 7. Umstieg von sbrk() auf mmap / VirtualAlloc()
 
-## API Reference
+### 7.1 Gründe
+* **Portabilität** – `sbrk` existiert nicht unter Windows und ist selbst auf Unix veraltet.  
+* **Thread-Safety** – mehrere Allokatoren können eigene Arenen anlegen, ohne das globale Program-brk zu verändern.  
+* **Rückgabe von Speicher** – Seiten lassen sich via `munmap`/`VirtualFree` wieder freigeben.  
+* **Debug-Features** – Schutzseiten, Guard-Pages, lazy commit.
 
-- `void allocator_init(void)`: Initialize the allocator
-- `void* my_malloc(size_t size)`: Allocate memory of specified size
-- `void my_free(void* ptr)`: Free previously allocated memory
-- `size_t get_total_allocated(void)`: Get total allocated memory size
-- `size_t get_allocated_blocks(void)`: Get number of allocated blocks
+### 7.2 Technische Umsetzung
+1. _Plattform-Wrapper_ `os_alloc` / `os_free` implementiert (POSIX ↔︎ Win32).  
+2. Alle bisherigen `sbrk`-Aufrufe wurden auf `os_alloc` umgestellt.  
+3. Buddy-Allocator erhält seinen Pool per Einmal-`os_alloc`.  
+4. Listen-Allocator mappt jeden benötigten Block einzeln (noch keine `os_free`-Rückgabe; vergleichbares Verhalten zu sbrk).  
+5. Makefile & Code jetzt völlig unabhängig von `unistd.h`-`sbrk`.
 
-## Error Detection
+### 7.3 Hürden / To-Dos
+* **Seitengröße** beachten (per `sysconf` bzw. `GetSystemInfo`) → in `os_alloc` erledigt.  
+* **Rückgabe-Heuristik**: derzeit wird Speicher nicht freigegeben; kann später mit Block-/Chunk-Referenzzählung ergänzt werden.  
+* **Minimale Blockgrößen**: `mmap` reserviert ganze Seiten ⇒ sehr kleine Allokationen ineffizient; daher lohnt evtl. ein Sub-Allocator für < 1 KiB.
 
-The allocator uses canary values to detect memory corruption. Each allocated block has canary values at both ends. If these values are corrupted, the allocator can detect potential buffer overflows or underflows.
+### 7.4 Vorteile
+* Läuft jetzt unverändert auf Linux, macOS **und** Windows.  
+* Keine `-Wdeprecated-declarations`-Warnings mehr.  
+* Potential für Guard-Pages – einfacher Buffer-Overflow-Schutz auf Seitenebene.  
+* Grundlage für zukünftige Features wie Dynamisches Freigeben großer, ungenutzter Arenen.
 
-## Future Improvements
-
-- Implementation of first-fit algorithm
-- Implementation of buddy system
-- Support for mmap-based memory allocation
-- More sophisticated error handling
-- Memory usage statistics and debugging tools 
+© 2024  – Lehrprojekt zur Demonstration von Speicherverwaltung und Fehlersuche in C.

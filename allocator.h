@@ -38,4 +38,7 @@ void* my_malloc_buddy(size_t size);
 // Free memory previously allocated with buddy system
 void my_free_buddy(void* ptr);
 
+// Add function to report leaks at program exit
+void allocator_report_leaks(void);
+
 #endif // ALLOCATOR_H 
