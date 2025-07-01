@@ -70,6 +70,7 @@ set_alloc_strategy(STRATEGY_BUDDY);   // oder _BEST_FIT / _FIRST_FIT
 ✅ Block-Splitting & Coalescing (Listen) / rekursives Zusammenlegen (Buddy)  
 ✅ Fehlererkennung laut Tabelle oben  
 ✅ Statistikfunktionen `get_total_allocated`, `get_allocated_blocks`  
+✅ Speicher-Resize via `my_realloc` (In-Place-Shrink, Merge-Growth, Fallback-Copy)  
 ✅ Leak-Reporter per `atexit` & manuell aufrufbar (`allocator_report_leaks`)  
 ✅ Beispiel- und Testprogramm `test_allocator.c`  
 
@@ -103,7 +104,7 @@ Beim Linken einfach `-L<pfad> -lallocator` angeben oder die Bibliothek statisch 
 ## 6. Zukünftige Arbeiten
 * **Thread-Safety** – Schutz via Mutex oder Lock-Free-Strukturen.  
 * **Konfigurierbare Buddy-Pool-Größe** oder `mmap`-basierte Reservierung.  
-* **Re-allocation (`my_realloc`)** und `calloc`-Pendant.  
+* **Zero-Initialisierte Blöcke (`my_calloc`)**  
 * **Erweiterte Diagnostik** – Fragmentierungsmetriken, grafische Ausgabe der Free-Listen.  
 * **Valgrind-ähnlicher Report** – Stacktrace für jede Allocation (erfordert Plattform-abhängigen Backtrace-Support).  
 * **Portierung** – Embedded-Systeme ohne `sbrk`, Windows-Unterstützung.
