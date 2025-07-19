@@ -139,7 +139,11 @@ static void* os_alloc(size_t size) {
 #else
     void* p = mmap(NULL, aligned, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    return (p == MAP_FAILED) ? NULL : p;
+    if (p == MAP_FAILED) {
+        printf("Error: Failed to allocate memory (buddy) at %s:%d\n", __FILE__, __LINE__);
+        return NULL;
+    }
+    return p;
 #endif
 }
 
@@ -178,7 +182,7 @@ void buddy_allocator_init(void) {
 }
 
 /* Buddy malloc */
-void* my_malloc_buddy(size_t size) {
+void* lbmalloc_buddy(size_t size) {
     if (size == 0 || !buddy_base) return NULL;
 
     /* Account for header + end canary */
@@ -192,7 +196,7 @@ void* my_malloc_buddy(size_t size) {
         /* Too large for buddy system – fallback to current best-fit implementation */
         int prev = current_strategy;
         current_strategy = STRATEGY_BEST_FIT;
-        void* res = my_malloc_impl(size, __FILE__, __LINE__);
+        void* res = lbmalloc_impl(size, __FILE__, __LINE__);
         current_strategy = prev;
         return res;
     }
@@ -204,9 +208,14 @@ void* my_malloc_buddy(size_t size) {
         ++idx;
     }
 
-    /* No free block large enough */
+    /* No free block; Fallback to list-allocator */
     if (current_order > BUDDY_MAX_ORDER) {
-        return NULL;
+        printf("Buddy allocator: No free block found for order %u, falling back to best-fit.\n", order);
+        int prev = current_strategy;
+        current_strategy = STRATEGY_BEST_FIT;
+        void* res = lbmalloc_impl(size, __FILE__, __LINE__);
+        current_strategy = prev;
+        return res;
     }
 
     /* Remove block from higher order list */
@@ -236,7 +245,7 @@ void* my_malloc_buddy(size_t size) {
 }
 
 /* Buddy free (debug version) */
-void my_free_buddy_debug(void* ptr, const char* file, int line) {
+void lbfree_buddy_debug(void* ptr, const char* file, int line) {
     if (!ptr || !buddy_base) return;
 
     buddy_block_header* block = (buddy_block_header*)((char*)ptr - sizeof(buddy_block_header));
@@ -320,12 +329,12 @@ void allocator_init(void) {
     atexit(allocator_report_leaks_internal);
 }
 
-void* my_malloc_impl(size_t size, const char* file, int line) {
+void* lbmalloc_impl(size_t size, const char* file, int line) {
     /* Dispatch to selected strategy first */
     if (current_strategy == STRATEGY_FIRST_FIT) {
-        return my_malloc_first_fit(size);
+        return lbmalloc_first_fit(size);
     } else if (current_strategy == STRATEGY_BUDDY) {
-        return my_malloc_buddy(size);
+        return lbmalloc_buddy(size);
     }
 
     /* --- Best-Fit (default) implementation follows --- */
@@ -393,7 +402,7 @@ void* my_malloc_impl(size_t size, const char* file, int line) {
 }
 
 // Allocate memory using first-fit strategy
-void* my_malloc_first_fit(size_t size) {
+void* lbmalloc_first_fit(size_t size) {
     if (size == 0) return NULL;
 
     // Calculate total size needed (including header and canary)
@@ -450,12 +459,12 @@ void* my_malloc_first_fit(size_t size) {
     return (void*)((char*)new_block + sizeof(block_header));
 }
 
-void my_free_impl(void* ptr, const char* file, int line) {
+void lbfree_impl(void* ptr, const char* file, int line) {
     if (!ptr) return;
 
     /* If pointer lies within buddy arena, use buddy-free regardless of current strategy */
     if (buddy_base && ptr >= (void*)buddy_base && ptr < (void*)(buddy_base + buddy_pool_size)) {
-        my_free_buddy_debug(ptr, file, line);
+        lbfree_buddy_debug(ptr, file, line);
         return;
     }
 
@@ -542,13 +551,13 @@ void allocator_report_leaks(void) {
 }
 
 /* -------------------- realloc implementation -------------------- */
-void* my_realloc_impl(void* ptr, size_t size, const char* file, int line) {
+void* lbrealloc_impl(void* ptr, size_t size, const char* file, int line) {
     /* Equivalent semantics to C realloc */
     if (ptr == NULL) {
-        return my_malloc_impl(size, file, line);
+        return lbmalloc_impl(size, file, line);
     }
     if (size == 0) {
-        my_free_impl(ptr, file, line);
+        lbfree_impl(ptr, file, line);
         return NULL;
     }
 
@@ -564,12 +573,12 @@ void* my_realloc_impl(void* ptr, size_t size, const char* file, int line) {
             return ptr;
         }
         /* Need larger block – allocate new, copy, free old */
-        void* new_ptr = my_malloc_impl(size, file, line);
+        void* new_ptr = lbmalloc_impl(size, file, line);
         if (!new_ptr) {
             return NULL; /* allocation failed */
         }
         memcpy(new_ptr, ptr, old_capacity);
-        my_free_impl(ptr, file, line);
+        lbfree_impl(ptr, file, line);
         return new_ptr;
     }
 
@@ -621,11 +630,11 @@ void* my_realloc_impl(void* ptr, size_t size, const char* file, int line) {
     }
 
     /* Fallback: allocate new memory */
-    void* new_ptr = my_malloc_impl(size, file, line);
+    void* new_ptr = lbmalloc_impl(size, file, line);
     if (!new_ptr) {
         return NULL;
     }
     memcpy(new_ptr, ptr, old_capacity);
-    my_free_impl(ptr, file, line);
+    lbfree_impl(ptr, file, line);
     return new_ptr;
 } 

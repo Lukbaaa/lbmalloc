@@ -70,7 +70,7 @@ set_alloc_strategy(STRATEGY_BUDDY);   // oder _BEST_FIT / _FIRST_FIT
 ✅ Block-Splitting & Coalescing (Listen) / rekursives Zusammenlegen (Buddy)  
 ✅ Fehlererkennung laut Tabelle oben  
 ✅ Statistikfunktionen `get_total_allocated`, `get_allocated_blocks`  
-✅ Speicher-Resize via `my_realloc` (In-Place-Shrink, Merge-Growth, Fallback-Copy)  
+✅ Speicher-Resize via `lbrealloc` (In-Place-Shrink, Merge-Growth, Fallback-Copy)  
 ✅ Leak-Reporter per `atexit` & manuell aufrufbar (`allocator_report_leaks`)  
 ✅ Beispiel- und Testprogramm `test_allocator.c`  
 
@@ -91,9 +91,9 @@ Einbinden in eigene Programme:
 
 int main() {
     allocator_init();              // einmalig initialisieren
-    void *p = my_malloc(128);      // Speicher anfordern
+    void *p = lbmalloc(128);      // Speicher anfordern
     /* … */
-    my_free(p);                    // Speicher freigeben
+    lbfree(p);                    // Speicher freigeben
     return 0;                      // Leak-Report erfolgt automatisch
 }
 ```
@@ -104,7 +104,7 @@ Beim Linken einfach `-L<pfad> -lallocator` angeben oder die Bibliothek statisch 
 ## 6. Zukünftige Arbeiten
 * **Thread-Safety** – Schutz via Mutex oder Lock-Free-Strukturen.  
 * **Konfigurierbare Buddy-Pool-Größe** oder `mmap`-basierte Reservierung.  
-* **Zero-Initialisierte Blöcke (`my_calloc`)**  
+* **Zero-Initialisierte Blöcke (`lbcalloc`)**  
 * **Erweiterte Diagnostik** – Fragmentierungsmetriken, grafische Ausgabe der Free-Listen.  
 * **Valgrind-ähnlicher Report** – Stacktrace für jede Allocation (erfordert Plattform-abhängigen Backtrace-Support).  
 * **Portierung** – Embedded-Systeme ohne `sbrk`, Windows-Unterstützung.
@@ -158,7 +158,7 @@ Derzeit prüft das Beispielprogramm nur einen kleinen Teil des Funktionsumfangs.
    * Genauigkeit von `get_total_allocated` / `get_allocated_blocks` bei komplexen Sequenzen.
    * Test, dass `allocator_report_leaks` keine Leaks meldet, wenn alles freigegeben wurde.
 5. **Randfälle**
-   * `my_malloc(0)` – sollte `NULL` liefern.
+   * `lbmalloc(0)` – sollte `NULL` liefern.
    * Extrem große / extrem kleine Anfragen, Alignment prüfen.
    * Mehrfache Aufrufe von `allocator_init`.
 6. **Plattform-Wrapper**
