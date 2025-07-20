@@ -210,7 +210,6 @@ void* lbmalloc_buddy(size_t size) {
 
     /* No free block; Fallback to list-allocator */
     if (current_order > BUDDY_MAX_ORDER) {
-        printf("Buddy allocator: No free block found for order %u, falling back to best-fit.\n", order);
         int prev = current_strategy;
         current_strategy = STRATEGY_BEST_FIT;
         void* res = lbmalloc_impl(size, __FILE__, __LINE__);
@@ -512,9 +511,13 @@ void lbfree_impl(void* ptr, const char* file, int line) {
     // Coalesce adjacent free blocks
     block_header* current = head;
     while (current && current->next) {
-        if (current->is_free && current->next->is_free) {
+        if (current->is_free && current->next->is_free &&
+            ((char*)current + current->size == (char*)current->next)) {
             current->size += current->next->size;
             current->next = current->next->next;
+            /* Aktualisiere Canary am neuen Blockende, um spätere Checks nicht
+               gegen ungültige Adresse laufen zu lassen */
+            set_canary(current);
         } else {
             current = current->next;
         }
@@ -598,14 +601,21 @@ void* lbrealloc_impl(void* ptr, size_t size, const char* file, int line) {
             block->next = new_block;
             block->size = total_new_size;
             set_canary(new_block);
+            /* Mark newly freed memory */
+            size_t user = new_block->size - sizeof(block_header) - 2 * sizeof(uint32_t);
+            if (user > 0) memset((char*)new_block + sizeof(block_header), FREED_PATTERN, user);
         }
+        /* Update canaries of the resized block */
+        set_canary(block);
         /* No stats change because we consider allocated size constant for user; keeping same block */
         return ptr;
     }
 
     /* Need to grow */
-    /* Check if next block is free and has enough space to expand */
-    if (block->next && block->next->is_free) {
+    /* Check if next block is physically adjacent, free and large genug */
+    if (block->next && block->next->is_free &&
+        ( (char*)block + block->size == (char*)block->next) ) {
+
         size_t combined = block->size + block->next->size;
         size_t total_needed = align_size(size + sizeof(block_header) + 2 * sizeof(uint32_t));
         if (combined >= total_needed) {

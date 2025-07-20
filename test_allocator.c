@@ -88,6 +88,13 @@ void test_memory_statistics(void) {
     printf("Total allocated memory: %zu bytes\n", get_total_allocated());
     printf("Number of allocated blocks: %zu\n", get_allocated_blocks());
     printf("Memory statistics test completed\n\n");
+
+    void* p1 = lbmalloc(100);
+    void* p2 = lbmalloc(200);
+    p1 = lbrealloc(p1, 150);
+    lbfree(p1);
+    lbfree(p2);   // coalescing p1+p2
+    void* q  = lbmalloc(50);
 }
 
 int main(void) {
