@@ -1,0 +1,1 @@
+g++ ../src/test_common.cpp ../src/allocator_tester.cpp ../src/lbmalloc/allocator.cpp -std=c++17 -g -Wall -Wextra -Wno-unused-variable -Wno-unused-parameter -Wno-empty-body -DNDEBUG -O0 -flto -lpthread -o tester.bin

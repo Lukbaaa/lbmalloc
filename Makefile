@@ -4,7 +4,7 @@ AR = ar
 ARFLAGS = rcs
 
 # Library name
-LIBNAME = liballocator.a
+LIBNAME = liblbmalloc.a
 
 # Source files
 SRCS = allocator.c
@@ -26,7 +26,7 @@ $(LIBNAME): $(OBJS)
 
 # Build test program
 $(TEST_PROG): test_allocator.c $(LIBNAME)
-	$(CC) $(CFLAGS) -o $@ $< -L. -lallocator
+	$(CC) $(CFLAGS) -o $@ $< -L. -llbmalloc
 
 # Clean build files
 clean:
