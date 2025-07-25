@@ -1,4 +1,4 @@
-#include "allocator.h"
+#include "lbmalloc.h"
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>

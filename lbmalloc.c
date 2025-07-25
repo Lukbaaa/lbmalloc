@@ -1,4 +1,4 @@
-#include "allocator.h"
+#include "lbmalloc.h"
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -276,14 +276,14 @@ void lbfree_buddy_debug(void* ptr, const char* file, int line) {
 
     /* Double free */
     if (block->is_free) {
-        printf("Error: Double free detected (buddy) at %p (%s:%d)\n", ptr, file, line);
+        fprintf(stderr, "Error: Double free detected (buddy) at %p (%s:%d)\n", ptr, file, line);
         ALLOC_UNLOCK();
         return;
     }
 
     /* Canary corruption */
     if (!buddy_check_canary(block)) {
-        printf("Error: Canary values corrupted (buddy) (%s:%d)\n", file, line);
+        fprintf(stderr, "Error: Canary values corrupted (buddy) (%s:%d)\n", file, line);
         ALLOC_UNLOCK();
         return;
     }
@@ -345,7 +345,7 @@ static void set_canary(block_header* block) {
     *canary_end = CANARY_VALUE;
 }
 
-void allocator_init(void) {
+void lballoc_init(void) {
     ALLOC_LOCK_INIT();
     head = NULL;
     total_allocated = 0;
@@ -385,7 +385,7 @@ void* lbmalloc_impl(size_t size, const char* file, int line) {
     while (current) {
         // Detect corruption in previously freed blocks (use-after-free).
         if (current->is_free && !check_canary(current)) {
-            printf("Error: Memory corruption detected in a free block (possible use-after-free) at %s:%d\n", file, line);
+            fprintf(stderr, "Error: Memory corruption detected in a free block (possible use-after-free) at %s:%d\n", file, line);
         }
 
         if (current->is_free && current->size >= total_size) {

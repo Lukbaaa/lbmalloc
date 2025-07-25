@@ -7,11 +7,11 @@ ARFLAGS = rcs
 LIBNAME = liblbmalloc.a
 
 # Source files
-SRCS = allocator.c
+SRCS = lbmalloc.c
 OBJS = $(SRCS:.c=.o)
 
 # Test program
-TEST_PROG = test_allocator
+TEST_PROG = test_lbmalloc
 
 # Default target
 all: $(LIBNAME) $(TEST_PROG)
@@ -25,7 +25,7 @@ $(LIBNAME): $(OBJS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # Build test program
-$(TEST_PROG): test_allocator.c $(LIBNAME)
+$(TEST_PROG): test_lbmalloc.c $(LIBNAME)
 	$(CC) $(CFLAGS) -o $@ $< -L. -llbmalloc
 
 # Clean build files

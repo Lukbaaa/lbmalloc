@@ -12,7 +12,7 @@
 void set_alloc_strategy(int strategy);
 
 // Initialize the allocator
-void allocator_init(void);
+void lballoc_init(void);
 
 // Internal debug-enabled allocation routines (do not call direkt).
 void* lbmalloc_impl(size_t size, const char* file, int line);
