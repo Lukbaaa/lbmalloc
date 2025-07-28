@@ -12,7 +12,7 @@
 void set_alloc_strategy(int strategy);
 
 // Initialize the allocator
-void lballoc_init(void);
+void lbmalloc_init(void);
 
 // Internal debug-enabled allocation routines (do not call direkt).
 void* lbmalloc_impl(size_t size, const char* file, int line);
@@ -38,7 +38,7 @@ void buddy_allocator_init(void);
 void* lbmalloc_buddy(size_t size);
 
 // Free memory previously allocated with buddy system
-void lbfree_buddy_debug(void* ptr, const char* file, int line);
+void lbfree_buddy(void* ptr, const char* file, int line);
 
 // Add function to report leaks at program exit
 void allocator_report_leaks(void);

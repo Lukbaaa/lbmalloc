@@ -100,7 +100,7 @@ void test_memory_statistics(void) {
 int main(void) {
     printf("Starting memory allocator tests...\n\n");
     
-    allocator_init();
+    lbmalloc_init();
     
     test_basic_allocation();
     test_memory_reuse();
