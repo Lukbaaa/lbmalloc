@@ -56,10 +56,10 @@ void test_error_detection(void) {
     lbfree(ptr2);
 
     // different allocations before double free
-    // char* ptr3 = lbmalloc(20);
-    // char* ptr4 = lbmalloc(20);
-    // lbfree(ptr3);
-    // lbfree(ptr4);
+    char* ptr3 = lbmalloc(20);
+    char* ptr4 = lbmalloc(20);
+    lbfree(ptr3);
+    lbfree(ptr4);
 
     printf("Testing double free...\n");
     lbfree(ptr2);

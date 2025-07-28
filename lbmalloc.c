@@ -630,6 +630,13 @@ void lbfree_impl(void* ptr, const char* file, int line) {
             /* Aktualisiere Canary am neuen Blockende, um spätere Checks nicht
                gegen ungültige Adresse laufen zu lassen */
             set_canary(current);
+            /* Fülle den nun vergrößerten User-Bereich vollständig mit FREED_PATTERN, 
+               da der Bereich, in dem vorher der Header des Nachbarblocks lag, noch
+               kein Muster enthielt. */
+            size_t merged_user = current->size - sizeof(block_header) - 2 * sizeof(uint32_t);
+            if (merged_user > 0) {
+                memset((char*)current + sizeof(block_header), FREED_PATTERN, merged_user);
+            }
         } else {
             current = current->next;
         }
@@ -700,7 +707,11 @@ void* lbrealloc_impl(void* ptr, size_t size, const char* file, int line) {
         buddy_block_header* block = (buddy_block_header*)((char*)ptr - sizeof(buddy_block_header));
         size_t old_capacity = order_size(block->order) - sizeof(buddy_block_header) - 2 * sizeof(uint32_t);
         if (size <= old_capacity) {
-            /* Fits; no change */
+            /* Fits; update requested_size and canary to reflect (possibly) new, smaller user size */
+            if (block->requested_size != size) {
+                block->requested_size = size;
+                buddy_set_canary_alloc(block);
+            }
             ALLOC_UNLOCK();
             return ptr;
         }
