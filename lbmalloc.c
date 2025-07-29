@@ -462,7 +462,6 @@ void* lbmalloc_impl(size_t size, const char* file, int line) {
     while (current) {
         // Detect corruption in previously freed blocks (use-after-free).
         if (current->is_free && !check_canary(current)) {
-            printf("hier\n");
             printf("Error: Memory corruption detected in a free block (possible use-after-free) at %s:%d\n", file, line);
         }
 
@@ -540,7 +539,6 @@ void* lbmalloc_first_fit(size_t size) {
     while (current) {
         // Detect corruption in previously freed blocks (use-after-free).
         if (current->is_free && !check_canary(current)) {
-            printf("da\n");
             printf("Error: Memory corruption detected in a free block (possible use-after-free) at %s:%d\n", __FILE__, __LINE__);
         }
 

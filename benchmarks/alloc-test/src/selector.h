@@ -40,8 +40,8 @@
 // (2) define MyAllocatorT properly
 // (3) make sure other inclusions and/or definitions are removed or commented out :)
 
-#include "lbmalloc_allocator.h"
-typedef LbmallocAllocatorForTest MyAllocatorT;
+#include "jemalloc_allocator.h"
+typedef JemallocAllocatorForTest MyAllocatorT;
 
 //#include "new_delete_allocator.h"
 //typedef NewDeleteAllocatorForTest MyAllocatorT;
