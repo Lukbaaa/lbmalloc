@@ -15,7 +15,7 @@ public:
     static constexpr bool isFake() { return false; }
     static constexpr const char* name() { return "lbmalloc"; }
 
-    void init()               { allocator_init(); }
+    void init()               { lbmalloc_init(); }
     void* allocate(size_t sz) { return lbmalloc_impl(sz, __FILE__, __LINE__); }
     void  deallocate(void* p) { lbfree_impl(p, __FILE__, __LINE__); }
     void deinit()             { allocator_report_leaks(); }

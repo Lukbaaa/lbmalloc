@@ -14,12 +14,15 @@
 // Add platform-specific includes right after current includes
 #ifdef _WIN32
 #include <windows.h>
+#include <dbghelp.h>
+#pragma comment(lib, "dbghelp.lib")
 static CRITICAL_SECTION alloc_lock;
 #define ALLOC_LOCK_INIT() InitializeCriticalSection(&alloc_lock)
 #define ALLOC_LOCK() EnterCriticalSection(&alloc_lock)
 #define ALLOC_UNLOCK() LeaveCriticalSection(&alloc_lock)
 #else
 #include <pthread.h>
+#include <execinfo.h>
 static pthread_mutex_t alloc_lock;
 #define ALLOC_LOCK_INIT()                                                       \
     do {                                                                        \
@@ -71,6 +74,36 @@ static size_t buddy_pool_size = 0; // size of the buddy arena
 
 // Forward declaration for leak report so we can register with atexit
 static void allocator_report_leaks_internal(void);
+
+#ifdef _WIN32
+static void print_backtrace(void) {
+    void* stack[64];
+    HANDLE process = GetCurrentProcess();
+    USHORT frames = CaptureStackBackTrace(0, 64, stack, NULL);
+    SymInitialize(process, NULL, TRUE);
+    SYMBOL_INFO* symbol = (SYMBOL_INFO*)calloc(sizeof(SYMBOL_INFO) + 256 * sizeof(char), 1);
+    if (!symbol) return;
+    symbol->MaxNameLen = 255;
+    symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+    for (USHORT i = 0; i < frames; ++i) {
+        DWORD64 addr = (DWORD64)(stack[i]);
+        if (SymFromAddr(process, addr, 0, symbol)) {
+            printf("  #%02u 0x%llx %s\n", i, symbol->Address, symbol->Name);
+        }
+    }
+    free(symbol);
+}
+#else
+static void print_backtrace(void) {
+    void* buffer[64];
+    int nptrs = backtrace(buffer, 64);
+    char** strings = backtrace_symbols(buffer, nptrs);
+    for (int i = 0; i < nptrs; ++i) {
+        printf("  %s\n", strings[i]);
+    }
+    free(strings);
+}
+#endif
 
 void set_alloc_strategy(int strategy) {
     ALLOC_LOCK();
@@ -216,7 +249,7 @@ void buddy_allocator_init(void) {
 
     size_t pool_size = order_size(BUDDY_MAX_ORDER);
     buddy_pool_size = pool_size;
-    buddy_base = os_alloc(pool_size);
+    buddy_base = (char*)os_alloc(pool_size);
     if (buddy_base == NULL) {
         printf("Error: Failed to initialize buddy allocator (memory request)\n");
         return;
@@ -276,6 +309,7 @@ void* lbmalloc_buddy(size_t size) {
     /* Canary + UAF-Pattern prüfen, bevor wir den Block benutzen */
     if (!buddy_check_canary(block)) {
         printf("Error: Canary values corrupted (buddy alloc) at %s:%d\n", __FILE__, __LINE__);
+        print_backtrace();
     } else {
         size_t user_size = order_size(block->order) - sizeof(buddy_block_header) - 2 * sizeof(uint32_t);
         unsigned char* user_ptr = (unsigned char*)block + sizeof(buddy_block_header);
@@ -476,7 +510,7 @@ void* lbmalloc_impl(size_t size, const char* file, int line) {
     }
 
     // If no suitable block found, request more memory from the system
-    block_header* new_block = os_alloc(total_size);
+    block_header* new_block = (block_header*)os_alloc(total_size);
     if (!new_block) { ALLOC_UNLOCK(); return NULL; }
 
     new_block->size = total_size;
@@ -549,7 +583,7 @@ void* lbmalloc_first_fit(size_t size) {
     }
 
     // No suitable block found – request more memory
-    block_header* new_block = os_alloc(total_size);
+    block_header* new_block = (block_header*)os_alloc(total_size);
     if (!new_block) { ALLOC_UNLOCK(); return NULL; }
 
     new_block->size = total_size;
