@@ -14,15 +14,12 @@
 // Add platform-specific includes right after current includes
 #ifdef _WIN32
 #include <windows.h>
-#include <dbghelp.h>
-#pragma comment(lib, "dbghelp.lib")
 static CRITICAL_SECTION alloc_lock;
 #define ALLOC_LOCK_INIT() InitializeCriticalSection(&alloc_lock)
 #define ALLOC_LOCK() EnterCriticalSection(&alloc_lock)
 #define ALLOC_UNLOCK() LeaveCriticalSection(&alloc_lock)
 #else
 #include <pthread.h>
-#include <execinfo.h>
 static pthread_mutex_t alloc_lock;
 #define ALLOC_LOCK_INIT()                                                       \
     do {                                                                        \
@@ -96,12 +93,7 @@ static size_t buddy_pool_size = 0; // size of the buddy arena
 static void allocator_report_leaks_internal(void);
 
 #ifdef _WIN32
-static void print_backtrace(void) {
-    void* stack[64];
-    HANDLE process = GetCurrentProcess();
-    USHORT frames = CaptureStackBackTrace(0, 64, stack, NULL);
-    SymInitialize(process, NULL, TRUE);
-    SYMBOL_INFO* symbol = (SYMBOL_INFO*)calloc(sizeof(SYMBOL_INFO) + 256 * sizeof(char), 1);
+static void print_backtrace(void) { /* disabled */ }
     if (!symbol) return;
     symbol->MaxNameLen = 255;
     symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
@@ -114,7 +106,7 @@ static void print_backtrace(void) {
     free(symbol);
 }
 #else
-static void print_backtrace(void) {
+static void print_backtrace(void) { /* disabled */ }
     void* buffer[64];
     int nptrs = backtrace(buffer, 64);
     char** strings = backtrace_symbols(buffer, nptrs);
@@ -329,7 +321,7 @@ void* lbmalloc_buddy(size_t size) {
     /* Canary + UAF-Pattern prüfen, bevor wir den Block benutzen */
     if (!buddy_check_canary(block)) {
         printf("Error: Canary values corrupted (buddy alloc) at %s:%d\n", __FILE__, __LINE__);
-        print_backtrace();
+        
     } else {
         size_t user_size = order_size(block->order) - sizeof(buddy_block_header) - 2 * sizeof(uint32_t);
         unsigned char* user_ptr = (unsigned char*)block + sizeof(buddy_block_header);
@@ -371,6 +363,7 @@ void lbfree_buddy(void* ptr, const char* file, int line) {
     /* Double free */
     if (block->is_free) {
         printf("Error: Double free detected (buddy) at %p (%s:%d)\n", ptr, file, line);
+        
         ALLOC_UNLOCK();
         return;
     }
@@ -378,6 +371,7 @@ void lbfree_buddy(void* ptr, const char* file, int line) {
     /* Canary corruption */
     if (!buddy_check_canary_alloc(block)) {
         printf("Error: Canary values corrupted (buddy) (%s:%d)\n", file, line);
+        
         ALLOC_UNLOCK();
         return;
     }
@@ -456,7 +450,7 @@ static void lbmalloc_do_init(void) {
     buddy_allocator_init();
 
     /* Register leak reporter once */
-    atexit(allocator_report_leaks_internal);
+    //atexit(allocator_report_leaks_internal);
 }
 
 void lbmalloc_init(void) {
@@ -654,6 +648,7 @@ void lbfree_impl(void* ptr, const char* file, int line) {
     }
     if (!found) {
         printf("Error: Invalid pointer passed to free (%p) at %s:%d\n", ptr, file, line);
+        
         ALLOC_UNLOCK();
         return;
     }
@@ -661,6 +656,7 @@ void lbfree_impl(void* ptr, const char* file, int line) {
     // Detect double free
     if (block->is_free) {
         printf("Error: Double free detected at %p (%s:%d)\n", ptr, file, line);
+        
         ALLOC_UNLOCK();
         return;
     }
@@ -668,6 +664,7 @@ void lbfree_impl(void* ptr, const char* file, int line) {
     // Check canary
     if (!check_canary(block)) {
         printf("Error: Canary values corrupted (%s:%d)\n", file, line);
+        
         ALLOC_UNLOCK();
         return;
     }

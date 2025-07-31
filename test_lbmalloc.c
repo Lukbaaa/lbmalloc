@@ -36,6 +36,8 @@ void test_memory_reuse(void) {
     printf("Memory reuse test completed\n\n");
 }
 
+void lbfree_corner(void* ptr) { lbfree(ptr); }
+
 // Test function to demonstrate error detection
 void test_error_detection(void) {
     printf("Testing error detection...\n");
@@ -61,6 +63,7 @@ void test_error_detection(void) {
     char* ptr4 = lbmalloc(20);
     lbfree(ptr3);
     lbfree(ptr4);
+    lbfree_corner(ptr4);
 
     printf("Testing double free...\n");
     lbfree(ptr2);

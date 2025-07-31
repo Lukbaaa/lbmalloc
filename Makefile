@@ -76,8 +76,12 @@ $(SHARED_LIB): $(SRCS)
 	$(CC) $(CFLAGS) $(PIC_FLAG) $(SHARED_LDFLAGS) -o $@ $(SRCS) $(EXTRA_LIBS)
 
 
-$(TEST_PROG): test_lbmalloc.c $(LIBNAME)
+$(TEST_PROG): test_lbmalloc.c $(LIBNAME) $(SHARED_LIB)
+ifeq ($(WINDOWS),1)
 	$(CC) $(CFLAGS) -o $@ $< -L. -llbmalloc $(EXTRA_LIBS)
+else
+	$(CC) $(CFLAGS) -o $@ $< -L. -llbmalloc -Wl,-rpath,'$$ORIGIN' $(EXTRA_LIBS)
+endif
 
 clean:
 	rm -f $(OBJS) $(LIBNAME) $(SHARED_LIB) $(TEST_PROG)
