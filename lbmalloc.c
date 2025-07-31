@@ -42,8 +42,7 @@ static size_t align_size(size_t size);
 // Canary value for error detection
 #define CANARY_VALUE 0xDEADBEEF
 
-// Pattern used to overwrite user memory after it has been freed. This helps to
-// detect use-after-free bugs when the user subsequently accesses the memory.
+// Pattern used to overwrite user memory after it has been freed.
 #define FREED_PATTERN 0xAB
 
 /* Use-After-Free checker -------------------------------------------------- */
@@ -66,8 +65,29 @@ typedef struct block_header {
 static block_header* head = NULL;
 static size_t total_allocated = 0;
 static size_t allocated_blocks = 0;
+static int lbmalloc_initialized = 0; /* set to 1 after successful init */
 
-/* Current allocation strategy (default: best-fit) */
+/* Forward declaration */
+static void lbmalloc_do_init(void);
+
+#ifdef _WIN32
+static INIT_ONCE lbmalloc_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK lbmalloc_once_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once; (void)param; (void)ctx;
+    lbmalloc_do_init();
+    return TRUE;
+}
+static void ensure_lbmalloc_initialized(void) {
+    InitOnceExecuteOnce(&lbmalloc_once, lbmalloc_once_cb, NULL, NULL);
+}
+#else
+static pthread_once_t lbmalloc_once = PTHREAD_ONCE_INIT;
+static void ensure_lbmalloc_initialized(void) {
+    pthread_once(&lbmalloc_once, lbmalloc_do_init);
+}
+#endif
+
+/* Current allocation strategy (default: buddy) */
 static int current_strategy = STRATEGY_BUDDY;
 
 static size_t buddy_pool_size = 0; // size of the buddy arena
@@ -422,7 +442,12 @@ static void set_canary(block_header* block) {
     *canary_end = CANARY_VALUE;
 }
 
-void lbmalloc_init(void) {
+static void lbmalloc_do_init(void) {
+    /* Ensure allocator is initialized only once */
+    if (lbmalloc_initialized) {
+        return;
+    }
+    lbmalloc_initialized = 1;
     ALLOC_LOCK_INIT();
     head = NULL;
     total_allocated = 0;
@@ -434,7 +459,12 @@ void lbmalloc_init(void) {
     atexit(allocator_report_leaks_internal);
 }
 
+void lbmalloc_init(void) {
+    ensure_lbmalloc_initialized();
+}
+
 void* lbmalloc_impl(size_t size, const char* file, int line) {
+    ensure_lbmalloc_initialized();
     ALLOC_LOCK();
     /* Dispatch to selected strategy first */
     if (current_strategy == STRATEGY_FIRST_FIT) {
@@ -598,6 +628,7 @@ void* lbmalloc_first_fit(size_t size) {
 }
 
 void lbfree_impl(void* ptr, const char* file, int line) {
+    ensure_lbmalloc_initialized();
     ALLOC_LOCK();
     if (!ptr) { ALLOC_UNLOCK(); return; }
 
@@ -718,6 +749,7 @@ void allocator_report_leaks(void) {
 
 /* -------------------- realloc implementation -------------------- */
 void* lbrealloc_impl(void* ptr, size_t size, const char* file, int line) {
+    ensure_lbmalloc_initialized();
     ALLOC_LOCK();
     /* Equivalent semantics to C realloc */
     if (ptr == NULL) {

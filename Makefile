@@ -1,35 +1,83 @@
-CC = gcc
-CFLAGS = -Wall -Wextra -g #-Wno-deprecated-declarations
-AR = ar
-ARFLAGS = rcs
+# Compiler and archiver
+# Nutze explizit gcc, da Make standardmäßig CC=cc setzt, was unter Windows/MSYS oft nicht vorhanden ist.
+# Wer einen anderen Compiler will, kann CC beim Aufruf überschreiben: `make CC=clang`.
+CC      := gcc
+AR      ?= ar
+ARFLAGS ?= rcs
+CFLAGS  ?= -Wall -Wextra -g
 
-# Library name
-LIBNAME = liblbmalloc.a
+# -----------------------------------------------------------------------------
+# Plattform-Erkennung
+# -----------------------------------------------------------------------------
+# 1. Native Windows-Shell (cmd/PowerShell, MinGW):  OS==Windows_NT
+# 2. MSYS2/Bash: `uname -s` liefert MSYS_NT-…, MINGW64_NT-…, CYGWIN_NT-…
+# 3. Alles andere behandeln wir als POSIX (Linux, macOS …)
+# -----------------------------------------------------------------------------
 
-# Source files
-SRCS = lbmalloc.c
-OBJS = $(SRCS:.c=.o)
+ifeq ($(OS),Windows_NT)
+    WINDOWS := 1
+else
+    UNAME_S := $(shell uname -s)
+    ifneq (,$(filter MSYS_NT% MINGW% CYGWIN%,$(UNAME_S)))
+        WINDOWS := 1
+    endif
+endif
 
-# Test program
-TEST_PROG = test_lbmalloc
+ifeq ($(WINDOWS),1)
+    EXE_EXT    := .exe
+    EXTRA_LIBS := -ldbghelp
+else
+    EXE_EXT    :=
+    EXTRA_LIBS :=
+endif
 
-# Default target
-all: $(LIBNAME) $(TEST_PROG)
+# -----------------------------------------------------------------------------
+# Targets & sources
+# -----------------------------------------------------------------------------
+LIBNAME := liblbmalloc.a
+SRCS    := lbmalloc.c
+OBJS    := $(SRCS:.c=.o)
 
-# Create the static library
+# -----------------------------------------------------------------------------
+# Shared library settings
+# -----------------------------------------------------------------------------
+ifeq ($(WINDOWS),1)
+    SHARED_LIB := lbmalloc.dll
+    SHARED_LDFLAGS := -shared
+    PIC_FLAG :=
+else
+    ifeq ($(UNAME_S),Darwin)
+        SHARED_EXT := dylib
+    else
+        SHARED_EXT := so
+    endif
+    SHARED_LIB := liblbmalloc.$(SHARED_EXT)
+    SHARED_LDFLAGS := -shared
+    PIC_FLAG := -fPIC
+endif
+
+TEST_PROG := test_lbmalloc$(EXE_EXT)
+
+# -----------------------------------------------------------------------------
+# Build rules
+# -----------------------------------------------------------------------------
+.PHONY: all clean
+
+all: $(LIBNAME) $(SHARED_LIB) $(TEST_PROG)
+
 $(LIBNAME): $(OBJS)
 	$(AR) $(ARFLAGS) $@ $^
 
-# Compile source files
 %.o: %.c
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) $(PIC_FLAG) -c $< -o $@
 
-# Build test program
+# Build shared library
+$(SHARED_LIB): $(SRCS)
+	$(CC) $(CFLAGS) $(PIC_FLAG) $(SHARED_LDFLAGS) -o $@ $(SRCS) $(EXTRA_LIBS)
+
+
 $(TEST_PROG): test_lbmalloc.c $(LIBNAME)
-	$(CC) $(CFLAGS) -o $@ $< -L. -llbmalloc
+	$(CC) $(CFLAGS) -o $@ $< -L. -llbmalloc $(EXTRA_LIBS)
 
-# Clean build files
 clean:
-	rm -f $(OBJS) $(LIBNAME) $(TEST_PROG)
-
-.PHONY: all clean 
+	rm -f $(OBJS) $(LIBNAME) $(SHARED_LIB) $(TEST_PROG)

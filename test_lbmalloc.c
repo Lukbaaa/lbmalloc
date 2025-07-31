@@ -39,7 +39,7 @@ void test_memory_reuse(void) {
 // Test function to demonstrate error detection
 void test_error_detection(void) {
     printf("Testing error detection...\n");
-    
+    printf("Number of allocated blocks: %zu\n", get_allocated_blocks());
     char* ptr = lbmalloc(20);
     assert(ptr != NULL);
     
@@ -48,6 +48,7 @@ void test_error_detection(void) {
     
     printf("Attempting to free corrupted memory...\n");
     lbfree(ptr);
+    printf("Number of allocated blocks: %zu\n", get_allocated_blocks());
     printf("Error detection test completed\n\n");
 
     // double free
@@ -99,14 +100,14 @@ void test_memory_statistics(void) {
 
 int main(void) {
     printf("Starting memory allocator tests...\n\n");
-    
-    lbmalloc_init();
-    
+
     test_basic_allocation();
     test_memory_reuse();
     test_error_detection();
     test_memory_statistics();
     
     printf("All tests completed!\n");
+
+    allocator_report_leaks();
     return 0;
 } 
