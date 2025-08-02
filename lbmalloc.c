@@ -54,8 +54,8 @@ static int check_freed_pattern(const unsigned char* p, size_t len) {
 typedef struct block_header {
     size_t size;           // Size of the block (including header)
     int is_free;           // Flag to indicate if block is free
-    uint32_t canary_start; // Canary value at start of block
     struct block_header* next; // Pointer to next block
+    uint32_t canary_start; // Canary value at start of block
 } block_header;
 
 // Global variables
@@ -92,31 +92,6 @@ static size_t buddy_pool_size = 0; // size of the buddy arena
 // Forward declaration for leak report so we can register with atexit
 static void allocator_report_leaks_internal(void);
 
-#ifdef _WIN32
-static void print_backtrace(void) { /* disabled */ }
-    if (!symbol) return;
-    symbol->MaxNameLen = 255;
-    symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
-    for (USHORT i = 0; i < frames; ++i) {
-        DWORD64 addr = (DWORD64)(stack[i]);
-        if (SymFromAddr(process, addr, 0, symbol)) {
-            printf("  #%02u 0x%llx %s\n", i, symbol->Address, symbol->Name);
-        }
-    }
-    free(symbol);
-}
-#else
-static void print_backtrace(void) { /* disabled */ }
-    void* buffer[64];
-    int nptrs = backtrace(buffer, 64);
-    char** strings = backtrace_symbols(buffer, nptrs);
-    for (int i = 0; i < nptrs; ++i) {
-        printf("  %s\n", strings[i]);
-    }
-    free(strings);
-}
-#endif
-
 void set_alloc_strategy(int strategy) {
     ALLOC_LOCK();
     current_strategy = strategy;
@@ -132,8 +107,8 @@ typedef struct buddy_block_header {
     unsigned int order;                 /* power-of-two order of the block */
     size_t requested_size;              /* tatsächlich angeforderte Nutzgröße (0 bei free-Blöcken) */
     int is_free;                        /* 1 if block is in free list */
-    uint32_t canary_start;              /* canary at start */
     struct buddy_block_header* next;    /* next block in free list */
+    uint32_t canary_start;              /* canary at start */
 } buddy_block_header;
 
 /* Base of the buddy pool */
