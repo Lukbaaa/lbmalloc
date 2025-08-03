@@ -31,18 +31,21 @@ else
     EXTRA_LIBS :=
 endif
 
+# Build directory
+BUILD_DIR := build
+
 # -----------------------------------------------------------------------------
 # Targets & sources
 # -----------------------------------------------------------------------------
-LIBNAME := liblbmalloc.a
+LIBNAME := $(BUILD_DIR)/liblbmalloc.a
 SRCS    := lbmalloc.c
-OBJS    := $(SRCS:.c=.o)
+OBJS    := $(patsubst %.c,$(BUILD_DIR)/%.o,$(SRCS))
 
 # -----------------------------------------------------------------------------
 # Shared library settings
 # -----------------------------------------------------------------------------
 ifeq ($(WINDOWS),1)
-    SHARED_LIB := lbmalloc.dll
+    SHARED_LIB := $(BUILD_DIR)/lbmalloc.dll
     SHARED_LDFLAGS := -shared
     PIC_FLAG :=
 else
@@ -51,37 +54,41 @@ else
     else
         SHARED_EXT := so
     endif
-    SHARED_LIB := liblbmalloc.$(SHARED_EXT)
+    SHARED_LIB := $(BUILD_DIR)/liblbmalloc.$(SHARED_EXT)
     SHARED_LDFLAGS := -shared
     PIC_FLAG := -fPIC
 endif
 
-TEST_PROG := test_lbmalloc$(EXE_EXT)
+TEST_PROG := $(BUILD_DIR)/test_lbmalloc$(EXE_EXT)
 
 # -----------------------------------------------------------------------------
 # Build rules
 # -----------------------------------------------------------------------------
 .PHONY: all clean
 
+# Ensure build directory exists
+$(BUILD_DIR):
+	@mkdir -p $(BUILD_DIR)
+
 all: $(LIBNAME) $(SHARED_LIB) $(TEST_PROG)
 
 $(LIBNAME): $(OBJS)
 	$(AR) $(ARFLAGS) $@ $^
 
-%.o: %.c
+$(BUILD_DIR)/%.o: %.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(PIC_FLAG) -c $< -o $@
 
 # Build shared library
-$(SHARED_LIB): $(SRCS)
+$(SHARED_LIB): $(SRCS) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(PIC_FLAG) $(SHARED_LDFLAGS) -o $@ $(SRCS) $(EXTRA_LIBS)
 
 
-$(TEST_PROG): test_lbmalloc.c $(LIBNAME) $(SHARED_LIB)
+$(TEST_PROG): test_lbmalloc.c $(LIBNAME) $(SHARED_LIB) | $(BUILD_DIR)
 ifeq ($(WINDOWS),1)
-	$(CC) $(CFLAGS) -o $@ $< -L. -llbmalloc $(EXTRA_LIBS)
+	$(CC) $(CFLAGS) -o $@ $< -L$(BUILD_DIR) -llbmalloc $(EXTRA_LIBS)
 else
-	$(CC) $(CFLAGS) -o $@ $< -L. -llbmalloc -Wl,-rpath,'$$ORIGIN' $(EXTRA_LIBS)
+	$(CC) $(CFLAGS) -o $@ $< -L$(BUILD_DIR) -llbmalloc -Wl,-rpath,'$$ORIGIN' $(EXTRA_LIBS)
 endif
 
 clean:
-	rm -f $(OBJS) $(LIBNAME) $(SHARED_LIB) $(TEST_PROG)
+	rm -rf $(BUILD_DIR)
