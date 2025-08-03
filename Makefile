@@ -7,6 +7,11 @@ ARFLAGS ?= rcs
 CFLAGS  ?= -Wall -Wextra -g
 
 # -----------------------------------------------------------------------------
+# Build directory
+# -----------------------------------------------------------------------------
+BUILD_DIR := build
+
+# -----------------------------------------------------------------------------
 # Plattform-Erkennung
 # -----------------------------------------------------------------------------
 # 1. Native Windows-Shell (cmd/PowerShell, MinGW):  OS==Windows_NT
@@ -34,15 +39,15 @@ endif
 # -----------------------------------------------------------------------------
 # Targets & sources
 # -----------------------------------------------------------------------------
-LIBNAME := liblbmalloc.a
+LIBNAME := $(BUILD_DIR)/liblbmalloc.a
 SRCS    := lbmalloc.c
-OBJS    := $(SRCS:.c=.o)
+OBJS    := $(addprefix $(BUILD_DIR)/,$(SRCS:.c=.o))
 
 # -----------------------------------------------------------------------------
 # Shared library settings
 # -----------------------------------------------------------------------------
 ifeq ($(WINDOWS),1)
-    SHARED_LIB := lbmalloc.dll
+    SHARED_LIB := $(BUILD_DIR)/lbmalloc.dll
     SHARED_LDFLAGS := -shared
     PIC_FLAG :=
 else
@@ -51,37 +56,41 @@ else
     else
         SHARED_EXT := so
     endif
-    SHARED_LIB := liblbmalloc.$(SHARED_EXT)
+    SHARED_LIB := $(BUILD_DIR)/liblbmalloc.$(SHARED_EXT)
     SHARED_LDFLAGS := -shared
     PIC_FLAG := -fPIC
 endif
 
-TEST_PROG := test_lbmalloc$(EXE_EXT)
+TEST_PROG := $(BUILD_DIR)/test_lbmalloc$(EXE_EXT)
 
 # -----------------------------------------------------------------------------
 # Build rules
 # -----------------------------------------------------------------------------
 .PHONY: all clean
 
-all: $(LIBNAME) $(SHARED_LIB) $(TEST_PROG)
+all: $(BUILD_DIR) $(LIBNAME) $(SHARED_LIB) $(TEST_PROG)
+
+# Ensure build directory exists
+$(BUILD_DIR):
+	@mkdir -p $(BUILD_DIR)
 
 $(LIBNAME): $(OBJS)
 	$(AR) $(ARFLAGS) $@ $^
 
-%.o: %.c
+# Compile object files into build directory
+$(BUILD_DIR)/%.o: %.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(PIC_FLAG) -c $< -o $@
 
 # Build shared library
-$(SHARED_LIB): $(SRCS)
+$(SHARED_LIB): $(SRCS) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(PIC_FLAG) $(SHARED_LDFLAGS) -o $@ $(SRCS) $(EXTRA_LIBS)
 
-
-$(TEST_PROG): test_lbmalloc.c $(LIBNAME) $(SHARED_LIB)
+$(TEST_PROG): test_lbmalloc.c $(LIBNAME) $(SHARED_LIB) | $(BUILD_DIR)
 ifeq ($(WINDOWS),1)
-	$(CC) $(CFLAGS) -o $@ $< -L. -llbmalloc $(EXTRA_LIBS)
+	$(CC) $(CFLAGS) -o $@ $< -L$(BUILD_DIR) -llbmalloc $(EXTRA_LIBS)
 else
-	$(CC) $(CFLAGS) -o $@ $< -L. -llbmalloc -Wl,-rpath,'$$ORIGIN' $(EXTRA_LIBS)
+	$(CC) $(CFLAGS) -o $@ $< -L$(BUILD_DIR) -llbmalloc -Wl,-rpath,'$$ORIGIN' $(EXTRA_LIBS)
 endif
 
 clean:
-	rm -f $(OBJS) $(LIBNAME) $(SHARED_LIB) $(TEST_PROG)
+	rm -rf $(BUILD_DIR)
