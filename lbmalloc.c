@@ -127,28 +127,15 @@ static inline size_t order_size(unsigned int order) {
 }
 
 /* Canary helpers --------------------------------------------------------- */
-/* Für freie Blöcke: Canary am Blockende (alte Logik) */
-static void buddy_set_canary(buddy_block_header* block) {
-    block->canary_start = CANARY_VALUE;
-    size_t size = order_size(block->order);
-    uint32_t* end = (uint32_t*)((char*)block + size - sizeof(uint32_t));
-    *end = CANARY_VALUE;
-}
-
-static int buddy_check_canary(buddy_block_header* block) {
-    size_t size = order_size(block->order);
-    uint32_t* end = (uint32_t*)((char*)block + size - sizeof(uint32_t));
-    return (block->canary_start == CANARY_VALUE && *end == CANARY_VALUE);
-}
 
 /* Für belegte Blöcke: Canary direkt hinter Userbereich */
-static void buddy_set_canary_alloc(buddy_block_header* block) {
+static void buddy_set_canary(buddy_block_header* block) {
     block->canary_start = CANARY_VALUE;
     uint32_t* end = (uint32_t*)((char*)block + sizeof(buddy_block_header) + block->requested_size);
     *end = CANARY_VALUE;
 }
 
-static int buddy_check_canary_alloc(buddy_block_header* block) {
+static int buddy_check_canary(buddy_block_header* block) {
     uint32_t* end = (uint32_t*)((char*)block + sizeof(buddy_block_header) + block->requested_size);
     return (block->canary_start == CANARY_VALUE && *end == CANARY_VALUE);
 }
@@ -246,7 +233,6 @@ void buddy_allocator_init(void) {
     buddy_block_header* initial = (buddy_block_header*)buddy_base;
     initial->order = BUDDY_MAX_ORDER;
     initial->next = NULL;
-    buddy_set_canary(initial);
     buddy_add_free_block(initial);
 }
 
@@ -275,8 +261,8 @@ void* lbmalloc_buddy(size_t size, const char* file, int line) {
     unsigned int current_order = order;
     int idx = order_index(current_order);
     while (current_order <= BUDDY_MAX_ORDER && buddy_free_lists[idx] == NULL) {
-        ++current_order;
-        ++idx;
+        current_order++;
+        idx++;
     }
 
     /* No free block; Fallback to list-allocator */
@@ -293,16 +279,11 @@ void* lbmalloc_buddy(size_t size, const char* file, int line) {
     buddy_block_header* block = buddy_free_lists[order_index(current_order)];
     buddy_free_lists[order_index(current_order)] = block->next;
     block->next = NULL;
-    /* Canary + UAF-Pattern prüfen, bevor wir den Block benutzen */
-    if (!buddy_check_canary(block)) {
-        printf("Error: Canary values corrupted in free block %p (buddy) at %s:%d\n", block, file, line);
-        
-    } else {
-        size_t user_size = order_size(block->order) - sizeof(buddy_block_header) - 2 * sizeof(uint32_t);
-        unsigned char* user_ptr = (unsigned char*)block + sizeof(buddy_block_header);
-        if (user_size && !check_freed_pattern(user_ptr, user_size)) {
-            printf("Error: Use-after-free pattern corrupted in block %p (buddy) at %s:%d\n", user_ptr, file, line);
-        }
+    /* UAF-Pattern prüfen, bevor wir den Block benutzen */
+    size_t user_size = order_size(block->order) - sizeof(buddy_block_header) - 2 * sizeof(uint32_t);
+    unsigned char* user_ptr = (unsigned char*)block + sizeof(buddy_block_header);
+    if (user_size && !check_freed_pattern(user_ptr, user_size)) {
+        printf("Error: Use-after-free pattern corrupted in block %p (buddy) at %s:%d\n", user_ptr, file, line);
     }
 
     /* Split down to desired order */
@@ -313,14 +294,13 @@ void* lbmalloc_buddy(size_t size, const char* file, int line) {
         buddy_block_header* buddy_block = (buddy_block_header*)buddy_addr;
         buddy_block->order = current_order;
         buddy_block->requested_size = 0;
-        buddy_set_canary(buddy_block);
         buddy_add_free_block(buddy_block);
         block->order = current_order;
     }
 
     block->is_free = 0;
     block->requested_size = size;
-    buddy_set_canary_alloc(block);
+    buddy_set_canary(block);
 
     allocated_blocks++;
     total_allocated += order_size(order);
@@ -334,6 +314,13 @@ void lbfree_buddy(void* ptr, const char* file, int line) {
     if (!ptr || !buddy_base) { ALLOC_UNLOCK(); return; }
 
     buddy_block_header* block = (buddy_block_header*)((char*)ptr - sizeof(buddy_block_header));
+    
+
+    if (block->canary_start != CANARY_VALUE) {
+        printf("Error: Invalid pointer passed to free (%p) at %s:%d\n", ptr, file, line);
+        ALLOC_UNLOCK();
+        return;
+    }
 
     /* Double free */
     if (block->is_free) {
@@ -344,7 +331,7 @@ void lbfree_buddy(void* ptr, const char* file, int line) {
     }
 
     /* Canary corruption */
-    if (!buddy_check_canary_alloc(block)) {
+    if (!buddy_check_canary(block)) {
         printf("Error: Canary values corrupted (%s:%d)\n", file, line);
         
         ALLOC_UNLOCK();
@@ -388,7 +375,6 @@ void lbfree_buddy(void* ptr, const char* file, int line) {
     buddy_block_header* merged = (buddy_block_header*)block_addr;
     merged->order = order;
     merged->requested_size = 0;
-    buddy_set_canary(merged);
     buddy_add_free_block(merged);
     ALLOC_UNLOCK();
 }
@@ -746,7 +732,7 @@ void* lbrealloc_impl(void* ptr, size_t size, const char* file, int line) {
             /* Fits; update requested_size and canary to reflect (possibly) new, smaller user size */
             if (block->requested_size != size) {
                 block->requested_size = size;
-                buddy_set_canary_alloc(block);
+                buddy_set_canary(block);
             }
             ALLOC_UNLOCK();
             return ptr;

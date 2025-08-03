@@ -66,6 +66,10 @@ void test_error_detection(void) {
     printf("Testing double free...\n");
     lbfree(ptr2);
     printf("Testing double free completed\n\n");
+
+    printf("Testing invalid pointer passed to free...\n");
+    lbfree(ptr4+1);
+    printf("Testing invalid pointer passed to free completed\n\n");
 }
 
 // Test function to demonstrate memory statistics

@@ -23,7 +23,7 @@ void  lbfree_impl(void* ptr, const char* file, int line);
 #define lbfree(ptr)    lbfree_impl((ptr), __FILE__, __LINE__)
 
 // Allocate memory using first-fit algorithm
-void* lbmalloc_first_fit(size_t size);
+void* lbmalloc_first_fit(size_t size, const char* file, int line);
 
 // Get the total size of allocated memory
 size_t get_total_allocated(void);
@@ -35,7 +35,7 @@ size_t get_allocated_blocks(void);
 void buddy_allocator_init(void);
 
 // Allocate memory using buddy system algorithm
-void* lbmalloc_buddy(size_t size);
+void* lbmalloc_buddy(size_t size, const char* file, int line);
 
 // Free memory previously allocated with buddy system
 void lbfree_buddy(void* ptr, const char* file, int line);
