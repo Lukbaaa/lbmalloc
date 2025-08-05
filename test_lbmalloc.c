@@ -3,7 +3,7 @@
 #include <string.h>
 #include <assert.h>
 
-// Test function to demonstrate basic allocation and deallocation
+// Test: Basis-Allocation und Free
 void test_basic_allocation(void) {
     printf("Testing basic allocation...\n");
     
@@ -23,7 +23,7 @@ void test_basic_allocation(void) {
     printf("Memory freed successfully\n\n");
 }
 
-// Test function to demonstrate memory reuse
+// Test: Speicher-Wiederverwendung
 void test_memory_reuse(void) {
     printf("Testing memory reuse...\n");
     
@@ -37,27 +37,27 @@ void test_memory_reuse(void) {
 }
 
 
-// Test function to demonstrate error detection
+// Test: Fehlererkennung
 void test_error_detection(void) {
     printf("Testing error detection...\n");
     printf("Number of allocated blocks: %zu\n", get_allocated_blocks());
     char* ptr = lbmalloc(20);
     assert(ptr != NULL);
     
-    printf("Intentionally causing buffer overflow...\n");
+    printf("Geplanter Buffer-Overflow...\n");
     strcpy(ptr, "XXXXXXXXXXXXXXXXXXXXXXXX");   // 25 Bytes
     
-    printf("Attempting to free corrupted memory...\n");
+    printf("Freigabe von korruptem Speicher...\n");
     lbfree(ptr);
     printf("Number of allocated blocks: %zu\n", get_allocated_blocks());
     printf("Error detection test completed\n\n");
 
-    // double free
+    // Doppeltes Free
     char* ptr2 = lbmalloc(20);
     printf("Allocated 20 bytes at %p\n", ptr2);
     lbfree(ptr2);
 
-    // different allocations before double free
+    // Andere Allokationen vor dem doppelten Free
     char* ptr3 = lbmalloc(20);
     char* ptr4 = lbmalloc(20);
     lbfree(ptr3);
@@ -72,7 +72,7 @@ void test_error_detection(void) {
     printf("Testing invalid pointer passed to free completed\n\n");
 }
 
-// Test function to demonstrate memory statistics
+// Test: Speicherstatistiken
 void test_memory_statistics(void) {
     printf("Testing memory statistics...\n");
     

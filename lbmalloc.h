@@ -3,18 +3,18 @@
 
 #include <stddef.h>
 
-// Allocation strategies that can be selected at run-time
+// Laufzeitwählbare Allokationsstrategien
 #define STRATEGY_BEST_FIT  0
 #define STRATEGY_FIRST_FIT 1
 #define STRATEGY_BUDDY     2
 
-// Change the algorithm used by lbmalloc / lbfree
+// Allokationsalgorithmus umschalten
 void set_alloc_strategy(int strategy);
 
-// Initialize the allocator
+// Allocator initialisieren
 void lbmalloc_init(void);
 
-// Internal debug-enabled allocation routines (do not call direkt).
+// Interne Funktionen mit Debug-Infos (nicht direkt aufrufen)
 void* lbmalloc_impl(size_t size, const char* file, int line);
 void  lbfree_impl(void* ptr, const char* file, int line);
 
@@ -22,25 +22,25 @@ void  lbfree_impl(void* ptr, const char* file, int line);
 #define lbmalloc(size) lbmalloc_impl((size), __FILE__, __LINE__)
 #define lbfree(ptr)    lbfree_impl((ptr), __FILE__, __LINE__)
 
-// Allocate memory using first-fit algorithm
-void* lbmalloc_first_fit(size_t size, const char* file, int line);
-
-// Get the total size of allocated memory
+// Gesamtallokierte Bytes abfragen
 size_t get_total_allocated(void);
 
-// Get the number of allocated blocks
+// Anzahl belegter Blöcke
 size_t get_allocated_blocks(void);
 
-// Initialize buddy system allocator (called by allocator_init)
+/* Use-After-Free-Check aktivieren/deaktivieren; 1 = an, 0 = aus */
+void set_uaf_checking(int enabled);
+
+// Buddy-Allocator initialisieren (von init aufgerufen)
 void buddy_allocator_init(void);
 
-// Allocate memory using buddy system algorithm
+// Speicher per Buddy-Verfahren reservieren
 void* lbmalloc_buddy(size_t size, const char* file, int line);
 
-// Free memory previously allocated with buddy system
+// Speicher des Buddy-Verfahrens freigeben
 void lbfree_buddy(void* ptr, const char* file, int line);
 
-// Add function to report leaks at program exit
+// Speicherlecks am Programmende melden
 void allocator_report_leaks(void);
 
 void* lbrealloc_impl(void* ptr, size_t size, const char* file, int line);

@@ -11,7 +11,7 @@
 #include <sys/mman.h>
 #endif
 
-// Add platform-specific includes right after current includes
+// Plattformspezifische Includes
 #ifdef _WIN32
 #include <windows.h>
 static CRITICAL_SECTION alloc_lock;
@@ -36,17 +36,16 @@ static pthread_mutex_t alloc_lock;
 /* Forward declaration (defined later) */
 static size_t align_size(size_t size);
 
-// Canary value for error detection
+// Canary-Wert zur Fehlererkennung
 #define CANARY_VALUE 0xDEADBEEF
 
-// Pattern used to overwrite user memory after it has been freed.
+// Muster zum Überschreiben von freigegebenem Speicher
 #define FREED_PATTERN 0xAB
-/* Minimum continuous chunk that we request from the OS when the list
-   allocator needs to grow. 64 KiB is a good compromise between
-   fragmentation and syscall overhead. */
-#define LB_CHUNK_SIZE (64 * 2048)
+/* Minimale Chunk-Größe, die wir beim Listen-Allocator vom Betriebssystem anfordern.
+   64 KiB sind ein guter Kompromiss zwischen Fragmentierung und Syscall-Overhead. */
+#define LB_CHUNK_SIZE (64 * 1024)
 
-/* Use-After-Free checker -------------------------------------------------- */
+/* Use-After-Free-Prüfung --------------------------------------------------- */
 static int check_freed_pattern(const unsigned char* p, size_t len) {
     for (size_t i = 0; i < len; ++i) {
         if (p[i] != (unsigned char)FREED_PATTERN) return 0;
@@ -54,7 +53,7 @@ static int check_freed_pattern(const unsigned char* p, size_t len) {
     return 1;
 }
 
-// Block header structure for list allocator
+// Header für den Listen-Allocator
 typedef struct block_header {
     size_t size;           // Size of the block including header
     int is_free;           // Flag to indicate if block is free
@@ -62,7 +61,7 @@ typedef struct block_header {
     uint32_t canary_start; // Canary value at start of block
 } block_header;
 
-// Global variables
+// Globale Variablen
 static block_header* head = NULL;
 static size_t total_allocated = 0;
 static size_t allocated_blocks = 0;
@@ -90,10 +89,10 @@ static void ensure_lbmalloc_initialized(void) {
 
 static size_t buddy_pool_size = 0; // size of the buddy arena
 
-// Forward declaration for leak report so we can register with atexit
+// Vorwärtsdeklaration für Leak-Report (wird bei atexit registriert)
 static void allocator_report_leaks_internal(void);
 
-/* Current allocation strategy (default: buddy) */
+/* Aktuelle Allokationsstrategie (Standard: Buddy) */
 static int current_strategy = STRATEGY_BUDDY;
 
 void set_alloc_strategy(int strategy) {
@@ -102,9 +101,9 @@ void set_alloc_strategy(int strategy) {
     ALLOC_UNLOCK();
 }
 
-// Buddy System Definitions
+// Buddy-System Konstanten
 #define BUDDY_MIN_ORDER 5              /* 2^5 = 32  bytes minimal block */
-#define BUDDY_MAX_ORDER 30             /* 2^30 = 1 GiB total pool size */
+#define BUDDY_MAX_ORDER 26             /* 2^26 = 64 MiB total pool size */
 #define BUDDY_ORDERS (BUDDY_MAX_ORDER - BUDDY_MIN_ORDER + 1)
 
 typedef struct buddy_block_header {
@@ -115,12 +114,12 @@ typedef struct buddy_block_header {
     uint32_t canary_start;              /* canary at start */
 } buddy_block_header;
 
-/* Base of the buddy pool */
+/* Basisadresse des Buddy-Pools */
 static char* buddy_base = NULL;
-/* Array of free lists indexed by order */
+/* Freilisten-Array, indexiert nach Order */
 static buddy_block_header* buddy_free_lists[BUDDY_ORDERS] = {0};
 
-/* Map order to index in free_lists */
+/* Abbildung Order → Index im Freilisten-Array */
 static inline int order_index(unsigned int order) {
     return (int)order - BUDDY_MIN_ORDER;
 }
@@ -254,7 +253,6 @@ void* lbmalloc_buddy(size_t size, const char* file, int line) {
 
     if (order > BUDDY_MAX_ORDER) {
         /* Too large for buddy system, fallback to list-allocator */
-        printf("fallback\n");
         int prev = current_strategy;
         ALLOC_UNLOCK();
         set_alloc_strategy(STRATEGY_BEST_FIT);
@@ -272,7 +270,6 @@ void* lbmalloc_buddy(size_t size, const char* file, int line) {
 
     /* No free block; Fallback to list-allocator */
     if (current_order > BUDDY_MAX_ORDER) {
-        printf("fallback\n");
         int prev = current_strategy;
         ALLOC_UNLOCK();
         set_alloc_strategy(STRATEGY_BEST_FIT);
@@ -427,18 +424,14 @@ void lbmalloc_init(void) {
 void* lbmalloc_impl(size_t size, const char* file, int line) {
     ensure_lbmalloc_initialized();
     ALLOC_LOCK();
-    /* Dispatch to selected strategy first */
-    if (current_strategy == STRATEGY_FIRST_FIT) {
-        void* res = lbmalloc_first_fit(size, file, line);
-        ALLOC_UNLOCK();
-        return res;
-    } else if (current_strategy == STRATEGY_BUDDY) {
+
+    if (current_strategy == STRATEGY_BUDDY) {
         void* res = lbmalloc_buddy(size, file, line);
         ALLOC_UNLOCK();
         return res;
     }
 
-    /* --- Best-Fit implementation follows --- */
+    /* --- list allocator --- */
 
     if (size == 0) { ALLOC_UNLOCK(); return NULL; }
 
@@ -447,52 +440,72 @@ void* lbmalloc_impl(size_t size, const char* file, int line) {
     
     // Find best fit block
     block_header* current = head;
-    block_header* best_fit = NULL;
-    size_t min_diff = SIZE_MAX;
 
-    while (current) {
 
-        if (current->is_free && current->size >= total_size) {
-            size_t diff = current->size - total_size;
-            if (diff < min_diff) {
-                min_diff = diff;
-                best_fit = current;
+    block_header* fit = NULL;
+    if (current_strategy == STRATEGY_BEST_FIT) {
+        size_t min_diff = SIZE_MAX;
+
+        while (current) {
+    
+            if (current->is_free && current->size >= total_size) {
+                size_t diff = current->size - total_size;
+                if (diff < min_diff) {
+                    min_diff = diff;
+                    fit = current;
+                }
             }
+            /* Prüfe Use-After-Free-Pattern */
+            if (current->is_free) {
+                void* user_area = (char*)current + sizeof(block_header);
+                size_t user_len = current->size - sizeof(block_header) - 2 * sizeof(uint32_t);
+                //if (user_len && !check_freed_pattern((const unsigned char*)user_area, user_len)) {
+                //    printf("Error: Use-after-free pattern corrupted in block %p (best-fit) at %s:%d\n", user_area, file, line);
+                //}
+            }
+            current = current->next;
         }
-        /* Prüfe Use-After-Free-Pattern */
-        if (current->is_free) {
-            void* user_area = (char*)current + sizeof(block_header);
-            size_t user_len = current->size - sizeof(block_header) - 2 * sizeof(uint32_t);
-            //if (user_len && !check_freed_pattern((const unsigned char*)user_area, user_len)) {
-            //    printf("Error: Use-after-free pattern corrupted in block %p (best-fit) at %s:%d\n", user_area, file, line);
-            //}
-        }
-        current = current->next;
+    } else {
+        while (current) {
+
+            if (current->is_free && current->size >= total_size) {
+                fit = current;
+                break; // first adequate block found
+            }
+            if (current->is_free) {
+                void* user_area = (char*)current + sizeof(block_header);
+                size_t user_len = current->size - sizeof(block_header) - 2 * sizeof(uint32_t);
+                //if (user_len && !check_freed_pattern((const unsigned char*)user_area, user_len)) {
+                //    printf("Error: Use-after-free pattern corrupted in block %p (first-fit) at %s:%d\n", user_area, file, line);
+                //}
+            }
+            current = current->next;
+        } 
     }
 
     // found a suitable block
-    if (best_fit) {
+    if (fit) {
         // If the remaining space is large enough, split the block
-        if (best_fit->size >= total_size + sizeof(block_header) + 2 * sizeof(uint32_t)) {
-            block_header* new_block = (block_header*)((char*)best_fit + total_size);
-            new_block->size = best_fit->size - total_size;
+        if (fit->size >= total_size + sizeof(block_header) + 2 * sizeof(uint32_t)) {
+            block_header* new_block = (block_header*)((char*)fit + total_size);
+            new_block->size = fit->size - total_size;
             new_block->is_free = 1;
-            new_block->next = best_fit->next;
-            best_fit->next = new_block;
-            best_fit->size = total_size;
+            new_block->next = fit->next;
+            fit->next = new_block;
+            fit->size = total_size;
             /* Muster setzen, damit spätere UAF-Prüfung nicht anschlägt */
             size_t user_n = new_block->size - sizeof(block_header) - 2 * sizeof(uint32_t);
             //if (user_n > 0)
             //    memset((char*)new_block + sizeof(block_header), FREED_PATTERN, user_n);
         }
         
-        best_fit->is_free = 0;
-        set_canary(best_fit);
+        fit->is_free = 0;
+        set_canary(fit);
         allocated_blocks++;
-        total_allocated += best_fit->size;
+        total_allocated += fit->size;
         
         ALLOC_UNLOCK();
-        return (void*)((char*)best_fit + sizeof(block_header));
+        return (void*)((char*)fit + sizeof(block_header));
     }
 
     /* Kein passender Block gefunden – Heap in Chunks vergrößern */
@@ -508,81 +521,29 @@ void* lbmalloc_impl(size_t size, const char* file, int line) {
     /* Freed-Pattern setzen, um spätere Use-After-Free Checks zu ermöglichen */
     size_t user_bytes = chunk_size - sizeof(block_header) - 2 * sizeof(uint32_t);
     //if (user_bytes > 0) {
-        //memset((char*)chunk + sizeof(block_header), FREED_PATTERN, user_bytes);
-    //}
-
-    /* Mutex frei geben und erneut versuchen – jetzt sollte ein passender Block existieren */
-    ALLOC_UNLOCK();
-    return lbmalloc_impl(size, file, line);
-}
-
-// Allocate memory using first-fit strategy
-void* lbmalloc_first_fit(size_t size, const char* file, int line) {
-    ALLOC_LOCK();
-    if (size == 0) { ALLOC_UNLOCK(); return NULL; }
-
-    // Calculate total size needed (including header and canary)
-    size_t total_size = align_size(size + sizeof(block_header) + 2 * sizeof(uint32_t));
-
-    block_header* current = head;
-    block_header* first_fit = NULL;
-
-    while (current) {
-
-        if (current->is_free && current->size >= total_size) {
-            first_fit = current;
-            break; // first adequate block found
-        }
-        if (current->is_free) {
-            void* user_area = (char*)current + sizeof(block_header);
-            size_t user_len = current->size - sizeof(block_header) - 2 * sizeof(uint32_t);
-            //if (user_len && !check_freed_pattern((const unsigned char*)user_area, user_len)) {
-            //   printf("Error: Use-after-free pattern corrupted in block %p (first-fit) at %s:%d\n", user_area, file, line);
-            //}
-        }
-        current = current->next;
-    }
-
-    if (first_fit) {
-        // If the remaining space is large enough, split the block
-        if (first_fit->size >= total_size + sizeof(block_header) + 2 * sizeof(uint32_t)) {
-            block_header* new_block = (block_header*)((char*)first_fit + total_size);
-            new_block->size = first_fit->size - total_size;
-            new_block->is_free = 1;
-            new_block->next = first_fit->next;
-            first_fit->next = new_block;
-            first_fit->size = total_size;
-            /* Muster setzen für neuen Free-Block */
-            size_t user_n = new_block->size - sizeof(block_header) - 2 * sizeof(uint32_t);
-            //if (user_n > 0)
-                //memset((char*)new_block + sizeof(block_header), FREED_PATTERN, user_n);
-        }
-
-        first_fit->is_free = 0;
-        set_canary(first_fit);
-        allocated_blocks++;
-        total_allocated += first_fit->size;
-
-        ALLOC_UNLOCK();
-        return (void*)((char*)first_fit + sizeof(block_header));
-    }
-
-    /* Kein passender Block – vergrößere Heap per Chunking */
-    size_t chunk_size = (total_size < LB_CHUNK_SIZE ? LB_CHUNK_SIZE : total_size);
-    block_header* chunk = (block_header*)os_alloc(chunk_size);
-    if (!chunk) { ALLOC_UNLOCK(); return NULL; }
-
-    chunk->size = chunk_size;
-    chunk->is_free = 1;
-    chunk->next = head;
-    head = chunk;
-    size_t user_bytes = chunk_size - sizeof(block_header) - 2 * sizeof(uint32_t);
-    //if (user_bytes > 0) {
     //    memset((char*)chunk + sizeof(block_header), FREED_PATTERN, user_bytes);
     //}
 
+    /* Verwende neuen Block unmittelbar */
+    if (chunk->size >= total_size + sizeof(block_header) + 2 * sizeof(uint32_t)) {
+        block_header* new_block = (block_header*)((char*)chunk + total_size);
+        new_block->size = chunk->size - total_size;
+        new_block->is_free = 1;
+        new_block->next = chunk->next;
+        chunk->next = new_block;
+        chunk->size = total_size;
+        size_t user_n = new_block->size - sizeof(block_header) - 2 * sizeof(uint32_t);
+        //if (user_n > 0)
+        //    memset((char*)new_block + sizeof(block_header), FREED_PATTERN, user_n);
+    }
+
+    chunk->is_free = 0;
+    set_canary(chunk);
+    allocated_blocks++;
+    total_allocated += chunk->size;
+
     ALLOC_UNLOCK();
-    return lbmalloc_first_fit(size, file, line);
+    return (void*)((char*)chunk + sizeof(block_header));
 }
 
 void lbfree_impl(void* ptr, const char* file, int line) {
@@ -708,7 +669,6 @@ void allocator_report_leaks(void) {
     ALLOC_UNLOCK();
 }
 
-/* -------------------- realloc implementation -------------------- */
 void* lbrealloc_impl(void* ptr, size_t size, const char* file, int line) {
     ensure_lbmalloc_initialized();
     ALLOC_LOCK();
