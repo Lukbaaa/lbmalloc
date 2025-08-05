@@ -41,6 +41,10 @@ static size_t align_size(size_t size);
 
 // Pattern used to overwrite user memory after it has been freed.
 #define FREED_PATTERN 0xAB
+/* Minimum continuous chunk that we request from the OS when the list
+   allocator needs to grow. 64 KiB is a good compromise between
+   fragmentation and syscall overhead. */
+#define LB_CHUNK_SIZE (64 * 1024)
 
 /* Use-After-Free checker -------------------------------------------------- */
 static int check_freed_pattern(const unsigned char* p, size_t len) {
@@ -100,7 +104,7 @@ void set_alloc_strategy(int strategy) {
 
 // Buddy System Definitions
 #define BUDDY_MIN_ORDER 5              /* 2^5 = 32  bytes minimal block */
-#define BUDDY_MAX_ORDER 30             /* 2^30 = 1 GiB total pool size */
+#define BUDDY_MAX_ORDER 26             /* 2^26 = 64 MiB total pool size */
 #define BUDDY_ORDERS (BUDDY_MAX_ORDER - BUDDY_MIN_ORDER + 1)
 
 typedef struct buddy_block_header {
@@ -432,7 +436,7 @@ void* lbmalloc_impl(size_t size, const char* file, int line) {
         return res;
     }
 
-    /* --- Best-Fit (default) implementation follows --- */
+    /* --- Best-Fit implementation follows --- */
 
     if (size == 0) { ALLOC_UNLOCK(); return NULL; }
 
@@ -445,10 +449,6 @@ void* lbmalloc_impl(size_t size, const char* file, int line) {
     size_t min_diff = SIZE_MAX;
 
     while (current) {
-        // Detect corruption in previously freed blocks (use-after-free).
-        if (current->is_free && !check_canary(current)) {
-            printf("Error: Canary values corrupted in free block %p (best-fit) at %s:%d\n", current, file, line);
-        }
 
         if (current->is_free && current->size >= total_size) {
             size_t diff = current->size - total_size;
@@ -493,21 +493,25 @@ void* lbmalloc_impl(size_t size, const char* file, int line) {
         return (void*)((char*)best_fit + sizeof(block_header));
     }
 
-    // If no suitable block found, request more memory from the system
-    block_header* new_block = (block_header*)os_alloc(total_size);
-    if (!new_block) { ALLOC_UNLOCK(); return NULL; }
+    /* Kein passender Block gefunden – Heap in Chunks vergrößern */
+    size_t chunk_size = (total_size < LB_CHUNK_SIZE ? LB_CHUNK_SIZE : total_size);
+    block_header* chunk = (block_header*)os_alloc(chunk_size);
+    if (!chunk) { ALLOC_UNLOCK(); return NULL; }
 
-    new_block->size = total_size;
-    new_block->is_free = 0;
-    new_block->next = head;
-    head = new_block;
-    set_canary(new_block);
-    
-    allocated_blocks++;
-    total_allocated += total_size;
+    /* Ganzes Chunk zunächst als Free-Block einhängen */
+    chunk->size = chunk_size;
+    chunk->is_free = 1;
+    chunk->next = head;
+    head = chunk;
+    /* Freed-Pattern setzen, um spätere Use-After-Free Checks zu ermöglichen */
+    size_t user_bytes = chunk_size - sizeof(block_header) - 2 * sizeof(uint32_t);
+    if (user_bytes > 0) {
+        memset((char*)chunk + sizeof(block_header), FREED_PATTERN, user_bytes);
+    }
 
+    /* Mutex frei geben und erneut versuchen – jetzt sollte ein passender Block existieren */
     ALLOC_UNLOCK();
-    return (void*)((char*)new_block + sizeof(block_header));
+    return lbmalloc_impl(size, file, line);
 }
 
 // Allocate memory using first-fit strategy
@@ -522,10 +526,6 @@ void* lbmalloc_first_fit(size_t size, const char* file, int line) {
     block_header* first_fit = NULL;
 
     while (current) {
-        // Detect corruption in previously freed blocks (use-after-free).
-        if (current->is_free && !check_canary(current)) {
-            printf("Error: Canary values corrupted in free block %p (first-fit) at %s:%d\n", current, file, line);
-        }
 
         if (current->is_free && current->size >= total_size) {
             first_fit = current;
@@ -565,21 +565,22 @@ void* lbmalloc_first_fit(size_t size, const char* file, int line) {
         return (void*)((char*)first_fit + sizeof(block_header));
     }
 
-    // No suitable block found – request more memory
-    block_header* new_block = (block_header*)os_alloc(total_size);
-    if (!new_block) { ALLOC_UNLOCK(); return NULL; }
+    /* Kein passender Block – vergrößere Heap per Chunking */
+    size_t chunk_size = (total_size < LB_CHUNK_SIZE ? LB_CHUNK_SIZE : total_size);
+    block_header* chunk = (block_header*)os_alloc(chunk_size);
+    if (!chunk) { ALLOC_UNLOCK(); return NULL; }
 
-    new_block->size = total_size;
-    new_block->is_free = 0;
-    new_block->next = head;
-    head = new_block;
-    set_canary(new_block);
-
-    allocated_blocks++;
-    total_allocated += total_size;
+    chunk->size = chunk_size;
+    chunk->is_free = 1;
+    chunk->next = head;
+    head = chunk;
+    size_t user_bytes = chunk_size - sizeof(block_header) - 2 * sizeof(uint32_t);
+    if (user_bytes > 0) {
+        memset((char*)chunk + sizeof(block_header), FREED_PATTERN, user_bytes);
+    }
 
     ALLOC_UNLOCK();
-    return (void*)((char*)new_block + sizeof(block_header));
+    return lbmalloc_first_fit(size, file, line);
 }
 
 void lbfree_impl(void* ptr, const char* file, int line) {

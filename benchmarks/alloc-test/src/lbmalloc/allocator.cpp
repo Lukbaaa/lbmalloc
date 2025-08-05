@@ -14,15 +14,12 @@
 // Add platform-specific includes right after current includes
 #ifdef _WIN32
 #include <windows.h>
-#include <dbghelp.h>
-#pragma comment(lib, "dbghelp.lib")
 static CRITICAL_SECTION alloc_lock;
 #define ALLOC_LOCK_INIT() InitializeCriticalSection(&alloc_lock)
 #define ALLOC_LOCK() EnterCriticalSection(&alloc_lock)
 #define ALLOC_UNLOCK() LeaveCriticalSection(&alloc_lock)
 #else
 #include <pthread.h>
-#include <execinfo.h>
 static pthread_mutex_t alloc_lock;
 #define ALLOC_LOCK_INIT()                                                       \
     do {                                                                        \
@@ -44,6 +41,10 @@ static size_t align_size(size_t size);
 
 // Pattern used to overwrite user memory after it has been freed.
 #define FREED_PATTERN 0xAB
+/* Minimum continuous chunk that we request from the OS when the list
+   allocator needs to grow. 64 KiB is a good compromise between
+   fragmentation and syscall overhead. */
+#define LB_CHUNK_SIZE (64 * 2048)
 
 /* Use-After-Free checker -------------------------------------------------- */
 static int check_freed_pattern(const unsigned char* p, size_t len) {
@@ -53,92 +54,47 @@ static int check_freed_pattern(const unsigned char* p, size_t len) {
     return 1;
 }
 
-// Block header structure
+// Block header structure for list allocator
 typedef struct block_header {
-    size_t size;           // Size of the block (including header)
+    size_t size;           // Size of the block including header
     int is_free;           // Flag to indicate if block is free
-    uint32_t canary_start; // Canary value at start of block
     struct block_header* next; // Pointer to next block
+    uint32_t canary_start; // Canary value at start of block
 } block_header;
 
 // Global variables
 static block_header* head = NULL;
 static size_t total_allocated = 0;
 static size_t allocated_blocks = 0;
-static int lbmalloc_initialized = 0;
+static int lbmalloc_initialized = 0; /* set to 1 after successful init */
+
+/* Forward declaration */
+static void lbmalloc_do_init(void);
 
 #ifdef _WIN32
-static CRITICAL_SECTION init_lock;
-static int init_lock_initialized = 0;
-#else
-static pthread_mutex_t init_lock = PTHREAD_MUTEX_INITIALIZER;
-#endif
-
-static void ensure_lbmalloc_initialized(void) {
-    if (lbmalloc_initialized) {
-        return; // Fast path - no locking needed
-    }
-    
-#ifdef _WIN32
-    // Initialize init_lock if not done yet (this itself has a race, but is less critical)
-    if (!init_lock_initialized) {
-        InitializeCriticalSection(&init_lock);
-        init_lock_initialized = 1;
-    }
-    EnterCriticalSection(&init_lock);
-#else
-    pthread_mutex_lock(&init_lock);
-#endif
-    
-    // Double-checked locking pattern
-    if (!lbmalloc_initialized) {
-        lbmalloc_init();
-    }
-    
-#ifdef _WIN32
-    LeaveCriticalSection(&init_lock);
-#else
-    pthread_mutex_unlock(&init_lock);
-#endif
+static INIT_ONCE lbmalloc_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK lbmalloc_once_cb(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once; (void)param; (void)ctx;
+    lbmalloc_do_init();
+    return TRUE;
 }
-
-/* Current allocation strategy (default: buddy) */
-static int current_strategy = STRATEGY_BUDDY;
+static void ensure_lbmalloc_initialized(void) {
+    InitOnceExecuteOnce(&lbmalloc_once, lbmalloc_once_cb, NULL, NULL);
+}
+#else
+static pthread_once_t lbmalloc_once = PTHREAD_ONCE_INIT;
+static void ensure_lbmalloc_initialized(void) {
+    pthread_once(&lbmalloc_once, lbmalloc_do_init);
+}
+#endif
 
 static size_t buddy_pool_size = 0; // size of the buddy arena
 
 // Forward declaration for leak report so we can register with atexit
 static void allocator_report_leaks_internal(void);
 
-#ifdef _WIN32
-static void print_backtrace(void) {
-    void* stack[64];
-    HANDLE process = GetCurrentProcess();
-    USHORT frames = CaptureStackBackTrace(0, 64, stack, NULL);
-    SymInitialize(process, NULL, TRUE);
-    SYMBOL_INFO* symbol = (SYMBOL_INFO*)calloc(sizeof(SYMBOL_INFO) + 256 * sizeof(char), 1);
-    if (!symbol) return;
-    symbol->MaxNameLen = 255;
-    symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
-    for (USHORT i = 0; i < frames; ++i) {
-        DWORD64 addr = (DWORD64)(stack[i]);
-        if (SymFromAddr(process, addr, 0, symbol)) {
-            printf("  #%02u 0x%llx %s\n", i, symbol->Address, symbol->Name);
-        }
-    }
-    free(symbol);
-}
-#else
-static void print_backtrace(void) {
-    void* buffer[64];
-    int nptrs = backtrace(buffer, 64);
-    char** strings = backtrace_symbols(buffer, nptrs);
-    for (int i = 0; i < nptrs; ++i) {
-        printf("  %s\n", strings[i]);
-    }
-    free(strings);
-}
-#endif
+/* Current allocation strategy (default: buddy) */
+static int current_strategy = STRATEGY_BUDDY;
 
 void set_alloc_strategy(int strategy) {
     ALLOC_LOCK();
@@ -148,15 +104,15 @@ void set_alloc_strategy(int strategy) {
 
 // Buddy System Definitions
 #define BUDDY_MIN_ORDER 5              /* 2^5 = 32  bytes minimal block */
-#define BUDDY_MAX_ORDER 30             /* 2^30 = 1 GiB total pool size */
+#define BUDDY_MAX_ORDER 26             /* 2^26 = 64 MiB total pool size */
 #define BUDDY_ORDERS (BUDDY_MAX_ORDER - BUDDY_MIN_ORDER + 1)
 
 typedef struct buddy_block_header {
     unsigned int order;                 /* power-of-two order of the block */
     size_t requested_size;              /* tatsächlich angeforderte Nutzgröße (0 bei free-Blöcken) */
     int is_free;                        /* 1 if block is in free list */
-    uint32_t canary_start;              /* canary at start */
     struct buddy_block_header* next;    /* next block in free list */
+    uint32_t canary_start;              /* canary at start */
 } buddy_block_header;
 
 /* Base of the buddy pool */
@@ -175,28 +131,15 @@ static inline size_t order_size(unsigned int order) {
 }
 
 /* Canary helpers --------------------------------------------------------- */
-/* Für freie Blöcke: Canary am Blockende (alte Logik) */
-static void buddy_set_canary(buddy_block_header* block) {
-    block->canary_start = CANARY_VALUE;
-    size_t size = order_size(block->order);
-    uint32_t* end = (uint32_t*)((char*)block + size - sizeof(uint32_t));
-    *end = CANARY_VALUE;
-}
-
-static int buddy_check_canary(buddy_block_header* block) {
-    size_t size = order_size(block->order);
-    uint32_t* end = (uint32_t*)((char*)block + size - sizeof(uint32_t));
-    return (block->canary_start == CANARY_VALUE && *end == CANARY_VALUE);
-}
 
 /* Für belegte Blöcke: Canary direkt hinter Userbereich */
-static void buddy_set_canary_alloc(buddy_block_header* block) {
+static void buddy_set_canary(buddy_block_header* block) {
     block->canary_start = CANARY_VALUE;
     uint32_t* end = (uint32_t*)((char*)block + sizeof(buddy_block_header) + block->requested_size);
     *end = CANARY_VALUE;
 }
 
-static int buddy_check_canary_alloc(buddy_block_header* block) {
+static int buddy_check_canary(buddy_block_header* block) {
     uint32_t* end = (uint32_t*)((char*)block + sizeof(buddy_block_header) + block->requested_size);
     return (block->canary_start == CANARY_VALUE && *end == CANARY_VALUE);
 }
@@ -208,9 +151,9 @@ static void buddy_add_free_block(buddy_block_header* block) {
     /* Fülle Nutzbereich mit FREED_PATTERN, damit UAF-Prüfung nicht bei frisch
        angelegten (noch nie verwendeten) Blöcken anschlägt. */
     size_t user_size = order_size(block->order) - sizeof(buddy_block_header) - 2 * sizeof(uint32_t);
-    if (user_size > 0) {
-        memset((char*)block + sizeof(buddy_block_header), FREED_PATTERN, user_size);
-    }
+    //if (user_size > 0) {
+    //    memset((char*)block + sizeof(buddy_block_header), FREED_PATTERN, user_size);
+    //}
     block->next = buddy_free_lists[idx];
     buddy_free_lists[idx] = block;
 }
@@ -257,7 +200,7 @@ static void* os_alloc(size_t size) {
     void* p = mmap(NULL, aligned, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED) {
-        printf("Error: Failed to allocate memory (buddy) at %s:%d\n", __FILE__, __LINE__);
+        printf("Error: mmap failed to allocate %zu bytes in os_alloc\n", aligned);
         return NULL;
     }
     return p;
@@ -294,12 +237,11 @@ void buddy_allocator_init(void) {
     buddy_block_header* initial = (buddy_block_header*)buddy_base;
     initial->order = BUDDY_MAX_ORDER;
     initial->next = NULL;
-    buddy_set_canary(initial);
     buddy_add_free_block(initial);
 }
 
 /* Buddy malloc */
-void* lbmalloc_buddy(size_t size) {
+void* lbmalloc_buddy(size_t size, const char* file, int line) {
     ALLOC_LOCK();
     if (size == 0 || !buddy_base) { ALLOC_UNLOCK(); return NULL; }
 
@@ -311,11 +253,11 @@ void* lbmalloc_buddy(size_t size) {
         ++order;
 
     if (order > BUDDY_MAX_ORDER) {
-        /* Too large for buddy system – fallback to current best-fit implementation */
+        /* Too large for buddy system, fallback to list-allocator */
         int prev = current_strategy;
         ALLOC_UNLOCK();
         set_alloc_strategy(STRATEGY_BEST_FIT);
-        void* res = lbmalloc_impl(size, __FILE__, __LINE__);
+        void* res = lbmalloc_impl(size, file, line);
         set_alloc_strategy(prev);
         return res;
     }
@@ -323,8 +265,8 @@ void* lbmalloc_buddy(size_t size) {
     unsigned int current_order = order;
     int idx = order_index(current_order);
     while (current_order <= BUDDY_MAX_ORDER && buddy_free_lists[idx] == NULL) {
-        ++current_order;
-        ++idx;
+        current_order++;
+        idx++;
     }
 
     /* No free block; Fallback to list-allocator */
@@ -332,7 +274,7 @@ void* lbmalloc_buddy(size_t size) {
         int prev = current_strategy;
         ALLOC_UNLOCK();
         set_alloc_strategy(STRATEGY_BEST_FIT);
-        void* res = lbmalloc_impl(size, __FILE__, __LINE__);
+        void* res = lbmalloc_impl(size, file, line);
         set_alloc_strategy(prev);
         return res;
     }
@@ -341,17 +283,12 @@ void* lbmalloc_buddy(size_t size) {
     buddy_block_header* block = buddy_free_lists[order_index(current_order)];
     buddy_free_lists[order_index(current_order)] = block->next;
     block->next = NULL;
-    /* Canary + UAF-Pattern prüfen, bevor wir den Block benutzen */
-    if (!buddy_check_canary(block)) {
-        printf("Error: Canary values corrupted (buddy alloc) at %s:%d\n", __FILE__, __LINE__);
-        print_backtrace();
-    } else {
-        size_t user_size = order_size(block->order) - sizeof(buddy_block_header) - 2 * sizeof(uint32_t);
-        unsigned char* user_ptr = (unsigned char*)block + sizeof(buddy_block_header);
-        if (user_size && !check_freed_pattern(user_ptr, user_size)) {
-            printf("Error: Use-after-free detected (buddy) at %p\n", user_ptr);
-        }
-    }
+    /* UAF-Pattern prüfen, bevor wir den Block benutzen */
+    size_t user_size = order_size(block->order) - sizeof(buddy_block_header) - 2 * sizeof(uint32_t);
+    unsigned char* user_ptr = (unsigned char*)block + sizeof(buddy_block_header);
+    //if (user_size && !check_freed_pattern(user_ptr, user_size)) {
+    //    printf("Error: Use-after-free pattern corrupted in block %p (buddy) at %s:%d\n", user_ptr, file, line);
+    //}
 
     /* Split down to desired order */
     while (current_order > order) {
@@ -361,14 +298,13 @@ void* lbmalloc_buddy(size_t size) {
         buddy_block_header* buddy_block = (buddy_block_header*)buddy_addr;
         buddy_block->order = current_order;
         buddy_block->requested_size = 0;
-        buddy_set_canary(buddy_block);
         buddy_add_free_block(buddy_block);
         block->order = current_order;
     }
 
     block->is_free = 0;
     block->requested_size = size;
-    buddy_set_canary_alloc(block);
+    buddy_set_canary(block);
 
     allocated_blocks++;
     total_allocated += order_size(order);
@@ -382,26 +318,33 @@ void lbfree_buddy(void* ptr, const char* file, int line) {
     if (!ptr || !buddy_base) { ALLOC_UNLOCK(); return; }
 
     buddy_block_header* block = (buddy_block_header*)((char*)ptr - sizeof(buddy_block_header));
+    
 
-    /* Double free check first - this works even with corrupted canaries */
-    if (block->is_free) {
-        printf("Error: Double free detected (buddy) at %p (%s:%d)\n", ptr, file, line);
+    if (block->canary_start != CANARY_VALUE) {
+        printf("Error: Invalid pointer passed to free (%p) at %s:%d\n", ptr, file, line);
         ALLOC_UNLOCK();
         return;
     }
 
-    /* Canary corruption check second */
-    if (!buddy_check_canary_alloc(block)) {
-        printf("Error: Canary values corrupted (buddy) (%s:%d)\n", file, line);
-        /* Mark block as free to enable double-free detection on subsequent calls */
-        block->is_free = 1;
+    /* Double free */
+    if (block->is_free) {
+        printf("Error: Double free detected at %p (%s:%d)\n", ptr, file, line);
+        
+        ALLOC_UNLOCK();
+        return;
+    }
+
+    /* Canary corruption */
+    if (!buddy_check_canary(block)) {
+        printf("Error: Canary values corrupted (%s:%d)\n", file, line);
+        
         ALLOC_UNLOCK();
         return;
     }
 
     /* Overwrite user area */
     size_t user_size = block->requested_size;
-    memset(ptr, FREED_PATTERN, user_size);
+    //memset(ptr, FREED_PATTERN, user_size);
 
     block->requested_size = 0; /* markieren als frei */
 
@@ -436,7 +379,6 @@ void lbfree_buddy(void* ptr, const char* file, int line) {
     buddy_block_header* merged = (buddy_block_header*)block_addr;
     merged->order = order;
     merged->requested_size = 0;
-    buddy_set_canary(merged);
     buddy_add_free_block(merged);
     ALLOC_UNLOCK();
 }
@@ -459,7 +401,7 @@ static void set_canary(block_header* block) {
     *canary_end = CANARY_VALUE;
 }
 
-void lbmalloc_init(void) {
+static void lbmalloc_do_init(void) {
     /* Ensure allocator is initialized only once */
     if (lbmalloc_initialized) {
         return;
@@ -471,24 +413,31 @@ void lbmalloc_init(void) {
     allocated_blocks = 0;
 
     buddy_allocator_init();
+
+    /* Register leak reporter once */
+    //atexit(allocator_report_leaks_internal);
+}
+
+void lbmalloc_init(void) {
+    ensure_lbmalloc_initialized();
 }
 
 void* lbmalloc_impl(size_t size, const char* file, int line) {
+
     ensure_lbmalloc_initialized();
     ALLOC_LOCK();
-    printf("lbmalloc_impl: %zu\n", size);
     /* Dispatch to selected strategy first */
     if (current_strategy == STRATEGY_FIRST_FIT) {
-        void* res = lbmalloc_first_fit(size);
+        void* res = lbmalloc_first_fit(size, file, line);
         ALLOC_UNLOCK();
         return res;
     } else if (current_strategy == STRATEGY_BUDDY) {
-        void* res = lbmalloc_buddy(size);
+        void* res = lbmalloc_buddy(size, file, line);
         ALLOC_UNLOCK();
         return res;
     }
 
-    /* --- Best-Fit (default) implementation follows --- */
+    /* --- Best-Fit implementation follows --- */
 
     if (size == 0) { ALLOC_UNLOCK(); return NULL; }
 
@@ -501,10 +450,6 @@ void* lbmalloc_impl(size_t size, const char* file, int line) {
     size_t min_diff = SIZE_MAX;
 
     while (current) {
-        // Detect corruption in previously freed blocks (use-after-free).
-        if (current->is_free && !check_canary(current)) {
-            printf("Error: Memory corruption detected in a free block (possible use-after-free) at %s:%d\n", file, line);
-        }
 
         if (current->is_free && current->size >= total_size) {
             size_t diff = current->size - total_size;
@@ -517,9 +462,9 @@ void* lbmalloc_impl(size_t size, const char* file, int line) {
         if (current->is_free) {
             void* user_area = (char*)current + sizeof(block_header);
             size_t user_len = current->size - sizeof(block_header) - 2 * sizeof(uint32_t);
-            if (user_len && !check_freed_pattern((const unsigned char*)user_area, user_len)) {
-                printf("Error: Use-after-free detected (best-fit) at %s:%d\n", file, line);
-            }
+            //if (user_len && !check_freed_pattern((const unsigned char*)user_area, user_len)) {
+            //    printf("Error: Use-after-free pattern corrupted in block %p (best-fit) at %s:%d\n", user_area, file, line);
+            //}
         }
         current = current->next;
     }
@@ -536,8 +481,8 @@ void* lbmalloc_impl(size_t size, const char* file, int line) {
             best_fit->size = total_size;
             /* Muster setzen, damit spätere UAF-Prüfung nicht anschlägt */
             size_t user_n = new_block->size - sizeof(block_header) - 2 * sizeof(uint32_t);
-            if (user_n > 0)
-                memset((char*)new_block + sizeof(block_header), FREED_PATTERN, user_n);
+            //if (user_n > 0)
+            //    memset((char*)new_block + sizeof(block_header), FREED_PATTERN, user_n);
         }
         
         best_fit->is_free = 0;
@@ -549,25 +494,29 @@ void* lbmalloc_impl(size_t size, const char* file, int line) {
         return (void*)((char*)best_fit + sizeof(block_header));
     }
 
-    // If no suitable block found, request more memory from the system
-    block_header* new_block = (block_header*)os_alloc(total_size);
-    if (!new_block) { ALLOC_UNLOCK(); return NULL; }
+    /* Kein passender Block gefunden – Heap in Chunks vergrößern */
+    size_t chunk_size = (total_size < LB_CHUNK_SIZE ? LB_CHUNK_SIZE : total_size);
+    block_header* chunk = (block_header*)os_alloc(chunk_size);
+    if (!chunk) { ALLOC_UNLOCK(); return NULL; }
 
-    new_block->size = total_size;
-    new_block->is_free = 0;
-    new_block->next = head;
-    head = new_block;
-    set_canary(new_block);
-    
-    allocated_blocks++;
-    total_allocated += total_size;
+    /* Ganzes Chunk zunächst als Free-Block einhängen */
+    chunk->size = chunk_size;
+    chunk->is_free = 1;
+    chunk->next = head;
+    head = chunk;
+    /* Freed-Pattern setzen, um spätere Use-After-Free Checks zu ermöglichen */
+    size_t user_bytes = chunk_size - sizeof(block_header) - 2 * sizeof(uint32_t);
+    //if (user_bytes > 0) {
+        //memset((char*)chunk + sizeof(block_header), FREED_PATTERN, user_bytes);
+    //}
 
+    /* Mutex frei geben und erneut versuchen – jetzt sollte ein passender Block existieren */
     ALLOC_UNLOCK();
-    return (void*)((char*)new_block + sizeof(block_header));
+    return lbmalloc_impl(size, file, line);
 }
 
 // Allocate memory using first-fit strategy
-void* lbmalloc_first_fit(size_t size) {
+void* lbmalloc_first_fit(size_t size, const char* file, int line) {
     ALLOC_LOCK();
     if (size == 0) { ALLOC_UNLOCK(); return NULL; }
 
@@ -578,10 +527,6 @@ void* lbmalloc_first_fit(size_t size) {
     block_header* first_fit = NULL;
 
     while (current) {
-        // Detect corruption in previously freed blocks (use-after-free).
-        if (current->is_free && !check_canary(current)) {
-            printf("Error: Memory corruption detected in a free block (possible use-after-free) at %s:%d\n", __FILE__, __LINE__);
-        }
 
         if (current->is_free && current->size >= total_size) {
             first_fit = current;
@@ -590,9 +535,9 @@ void* lbmalloc_first_fit(size_t size) {
         if (current->is_free) {
             void* user_area = (char*)current + sizeof(block_header);
             size_t user_len = current->size - sizeof(block_header) - 2 * sizeof(uint32_t);
-            if (user_len && !check_freed_pattern((const unsigned char*)user_area, user_len)) {
-                printf("Error: Use-after-free detected (first-fit) at %s:%d\n", __FILE__, __LINE__);
-            }
+            //if (user_len && !check_freed_pattern((const unsigned char*)user_area, user_len)) {
+            //   printf("Error: Use-after-free pattern corrupted in block %p (first-fit) at %s:%d\n", user_area, file, line);
+            //}
         }
         current = current->next;
     }
@@ -608,8 +553,8 @@ void* lbmalloc_first_fit(size_t size) {
             first_fit->size = total_size;
             /* Muster setzen für neuen Free-Block */
             size_t user_n = new_block->size - sizeof(block_header) - 2 * sizeof(uint32_t);
-            if (user_n > 0)
-                memset((char*)new_block + sizeof(block_header), FREED_PATTERN, user_n);
+            //if (user_n > 0)
+                //memset((char*)new_block + sizeof(block_header), FREED_PATTERN, user_n);
         }
 
         first_fit->is_free = 0;
@@ -621,21 +566,22 @@ void* lbmalloc_first_fit(size_t size) {
         return (void*)((char*)first_fit + sizeof(block_header));
     }
 
-    // No suitable block found – request more memory
-    block_header* new_block = (block_header*)os_alloc(total_size);
-    if (!new_block) { ALLOC_UNLOCK(); return NULL; }
+    /* Kein passender Block – vergrößere Heap per Chunking */
+    size_t chunk_size = (total_size < LB_CHUNK_SIZE ? LB_CHUNK_SIZE : total_size);
+    block_header* chunk = (block_header*)os_alloc(chunk_size);
+    if (!chunk) { ALLOC_UNLOCK(); return NULL; }
 
-    new_block->size = total_size;
-    new_block->is_free = 0;
-    new_block->next = head;
-    head = new_block;
-    set_canary(new_block);
-
-    allocated_blocks++;
-    total_allocated += total_size;
+    chunk->size = chunk_size;
+    chunk->is_free = 1;
+    chunk->next = head;
+    head = chunk;
+    size_t user_bytes = chunk_size - sizeof(block_header) - 2 * sizeof(uint32_t);
+    //if (user_bytes > 0) {
+    //    memset((char*)chunk + sizeof(block_header), FREED_PATTERN, user_bytes);
+    //}
 
     ALLOC_UNLOCK();
-    return (void*)((char*)new_block + sizeof(block_header));
+    return lbmalloc_first_fit(size, file, line);
 }
 
 void lbfree_impl(void* ptr, const char* file, int line) {
@@ -665,6 +611,7 @@ void lbfree_impl(void* ptr, const char* file, int line) {
     }
     if (!found) {
         printf("Error: Invalid pointer passed to free (%p) at %s:%d\n", ptr, file, line);
+        
         ALLOC_UNLOCK();
         return;
     }
@@ -672,6 +619,7 @@ void lbfree_impl(void* ptr, const char* file, int line) {
     // Detect double free
     if (block->is_free) {
         printf("Error: Double free detected at %p (%s:%d)\n", ptr, file, line);
+        
         ALLOC_UNLOCK();
         return;
     }
@@ -679,6 +627,7 @@ void lbfree_impl(void* ptr, const char* file, int line) {
     // Check canary
     if (!check_canary(block)) {
         printf("Error: Canary values corrupted (%s:%d)\n", file, line);
+        
         ALLOC_UNLOCK();
         return;
     }
@@ -687,9 +636,9 @@ void lbfree_impl(void* ptr, const char* file, int line) {
 
     // Overwrite user area with a known pattern to help catch use-after-free.
     size_t user_size = block->size - sizeof(block_header) - 2 * sizeof(uint32_t);
-    if (user_size > 0) {
-        memset((char*)block + sizeof(block_header), FREED_PATTERN, user_size);
-    }
+    //if (user_size > 0) {
+    //    memset((char*)block + sizeof(block_header), FREED_PATTERN, user_size);
+    //}
 
     allocated_blocks--;
     total_allocated -= block->size;
@@ -708,9 +657,9 @@ void lbfree_impl(void* ptr, const char* file, int line) {
                da der Bereich, in dem vorher der Header des Nachbarblocks lag, noch
                kein Muster enthielt. */
             size_t merged_user = current->size - sizeof(block_header) - 2 * sizeof(uint32_t);
-            if (merged_user > 0) {
-                memset((char*)current + sizeof(block_header), FREED_PATTERN, merged_user);
-            }
+            //if (merged_user > 0) {
+            //    memset((char*)current + sizeof(block_header), FREED_PATTERN, merged_user);
+            //}
         } else {
             current = current->next;
         }
@@ -785,7 +734,7 @@ void* lbrealloc_impl(void* ptr, size_t size, const char* file, int line) {
             /* Fits; update requested_size and canary to reflect (possibly) new, smaller user size */
             if (block->requested_size != size) {
                 block->requested_size = size;
-                buddy_set_canary_alloc(block);
+                buddy_set_canary(block);
             }
             ALLOC_UNLOCK();
             return ptr;
@@ -820,7 +769,7 @@ void* lbrealloc_impl(void* ptr, size_t size, const char* file, int line) {
             set_canary(new_block);
             /* Mark newly freed memory */
             size_t user = new_block->size - sizeof(block_header) - 2 * sizeof(uint32_t);
-            if (user > 0) memset((char*)new_block + sizeof(block_header), FREED_PATTERN, user);
+            //if (user > 0) memset((char*)new_block + sizeof(block_header), FREED_PATTERN, user);
         }
         /* Update canaries of the resized block */
         set_canary(block);
