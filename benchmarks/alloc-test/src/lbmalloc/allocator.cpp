@@ -104,7 +104,7 @@ void set_alloc_strategy(int strategy) {
 
 // Buddy System Definitions
 #define BUDDY_MIN_ORDER 5              /* 2^5 = 32  bytes minimal block */
-#define BUDDY_MAX_ORDER 26             /* 2^26 = 64 MiB total pool size */
+#define BUDDY_MAX_ORDER 30             /* 2^30 = 1 GiB total pool size */
 #define BUDDY_ORDERS (BUDDY_MAX_ORDER - BUDDY_MIN_ORDER + 1)
 
 typedef struct buddy_block_header {
@@ -254,6 +254,7 @@ void* lbmalloc_buddy(size_t size, const char* file, int line) {
 
     if (order > BUDDY_MAX_ORDER) {
         /* Too large for buddy system, fallback to list-allocator */
+        printf("fallback\n");
         int prev = current_strategy;
         ALLOC_UNLOCK();
         set_alloc_strategy(STRATEGY_BEST_FIT);
@@ -271,6 +272,7 @@ void* lbmalloc_buddy(size_t size, const char* file, int line) {
 
     /* No free block; Fallback to list-allocator */
     if (current_order > BUDDY_MAX_ORDER) {
+        printf("fallback\n");
         int prev = current_strategy;
         ALLOC_UNLOCK();
         set_alloc_strategy(STRATEGY_BEST_FIT);
@@ -423,7 +425,6 @@ void lbmalloc_init(void) {
 }
 
 void* lbmalloc_impl(size_t size, const char* file, int line) {
-
     ensure_lbmalloc_initialized();
     ALLOC_LOCK();
     /* Dispatch to selected strategy first */

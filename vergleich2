@@ -1,0 +1,40 @@
+    if (first_fit) {
+        // If the remaining space is large enough, split the block
+        if (first_fit->size >= total_size + sizeof(block_header) + 2 * sizeof(uint32_t)) {
+            block_header* new_block = (block_header*)((char*)first_fit + total_size);
+            new_block->size = first_fit->size - total_size;
+            new_block->is_free = 1;
+            new_block->next = first_fit->next;
+            first_fit->next = new_block;
+            first_fit->size = total_size;
+            /* Muster setzen für neuen Free-Block */
+            size_t user_n = new_block->size - sizeof(block_header) - 2 * sizeof(uint32_t);
+            if (user_n > 0)
+                memset((char*)new_block + sizeof(block_header), FREED_PATTERN, user_n);
+        }
+
+        first_fit->is_free = 0;
+        set_canary(first_fit);
+        allocated_blocks++;
+        total_allocated += first_fit->size;
+
+        ALLOC_UNLOCK();
+        return (void*)((char*)first_fit + sizeof(block_header));
+    }
+
+    /* Kein passender Block – vergrößere Heap per Chunking */
+    size_t chunk_size = (total_size < LB_CHUNK_SIZE ? LB_CHUNK_SIZE : total_size);
+    block_header* chunk = (block_header*)os_alloc(chunk_size);
+    if (!chunk) { ALLOC_UNLOCK(); return NULL; }
+
+    chunk->size = chunk_size;
+    chunk->is_free = 1;
+    chunk->next = head;
+    head = chunk;
+    size_t user_bytes = chunk_size - sizeof(block_header) - 2 * sizeof(uint32_t);
+    if (user_bytes > 0) {
+        memset((char*)chunk + sizeof(block_header), FREED_PATTERN, user_bytes);
+    }
+
+    ALLOC_UNLOCK();
+    return lbmalloc_first_fit(size, file, line);

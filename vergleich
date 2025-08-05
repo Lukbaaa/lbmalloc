@@ -1,0 +1,43 @@
+    if (best_fit) {
+        // If the remaining space is large enough, split the block
+        if (best_fit->size >= total_size + sizeof(block_header) + 2 * sizeof(uint32_t)) {
+            block_header* new_block = (block_header*)((char*)best_fit + total_size);
+            new_block->size = best_fit->size - total_size;
+            new_block->is_free = 1;
+            new_block->next = best_fit->next;
+            best_fit->next = new_block;
+            best_fit->size = total_size;
+            /* Muster setzen, damit spätere UAF-Prüfung nicht anschlägt */
+            size_t user_n = new_block->size - sizeof(block_header) - 2 * sizeof(uint32_t);
+            if (user_n > 0)
+                memset((char*)new_block + sizeof(block_header), FREED_PATTERN, user_n);
+        }
+        
+        best_fit->is_free = 0;
+        set_canary(best_fit);
+        allocated_blocks++;
+        total_allocated += best_fit->size;
+        
+        ALLOC_UNLOCK();
+        return (void*)((char*)best_fit + sizeof(block_header));
+    }
+
+    /* Kein passender Block gefunden – Heap in Chunks vergrößern */
+    size_t chunk_size = (total_size < LB_CHUNK_SIZE ? LB_CHUNK_SIZE : total_size);
+    block_header* chunk = (block_header*)os_alloc(chunk_size);
+    if (!chunk) { ALLOC_UNLOCK(); return NULL; }
+
+    /* Ganzes Chunk zunächst als Free-Block einhängen */
+    chunk->size = chunk_size;
+    chunk->is_free = 1;
+    chunk->next = head;
+    head = chunk;
+    /* Freed-Pattern setzen, um spätere Use-After-Free Checks zu ermöglichen */
+    size_t user_bytes = chunk_size - sizeof(block_header) - 2 * sizeof(uint32_t);
+    if (user_bytes > 0) {
+        memset((char*)chunk + sizeof(block_header), FREED_PATTERN, user_bytes);
+    }
+
+    /* Mutex frei geben und erneut versuchen – jetzt sollte ein passender Block existieren */
+    ALLOC_UNLOCK();
+    return lbmalloc_impl(size, file, line);

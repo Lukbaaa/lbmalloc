@@ -16,7 +16,7 @@ public:
     void init()               {
         static std::once_flag once;
         std::call_once(once, []{ lbmalloc_init(); });
-        set_alloc_strategy(STRATEGY_FIRST_FIT);
+        set_alloc_strategy(STRATEGY_BUDDY);
     }
     void* allocate(size_t sz) { return lbmalloc_impl(sz, __FILE__, __LINE__); }
     void  deallocate(void* p) { lbfree_impl(p, __FILE__, __LINE__); }
